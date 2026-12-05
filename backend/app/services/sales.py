@@ -25,6 +25,16 @@ def next_receipt(db: Session) -> str:
     return f"R-{count:04d}"
 
 
+def check_imei(errors: list[dict], field: str, value: str, accept_printed: bool, required: bool) -> None:
+    if not value and not required:
+        return
+    if len(value) != 15 or not value.isdigit():
+        errors.append({"field": field, "message": "IMEI must be 15 digits."})
+        return
+    if not imei_is_valid(value) and not accept_printed:
+        errors.append({"field": field, "message": "IMEI must be 15 digits and pass the check digit."})
+
+
 def validate_sale(db: Session, payload: dict) -> list[dict]:
     errors = []
     name = payload["name"].strip()
@@ -46,10 +56,10 @@ def validate_sale(db: Session, payload: dict) -> list[dict]:
         errors.append({"field": "brand", "message": "Enter the brand."})
     if not model:
         errors.append({"field": "model", "message": "Enter the model."})
-    if not imei_is_valid(imei1):
-        errors.append({"field": "imei1", "message": "IMEI must be 15 digits and pass the check digit."})
-    if imei2 and not imei_is_valid(imei2):
-        errors.append({"field": "imei2", "message": "Second IMEI must be 15 digits and pass the check digit."})
+    accept_printed = bool(payload.get("accept_printed_imei"))
+    check_imei(errors, "imei1", imei1, accept_printed, required=True)
+    if imei2:
+        check_imei(errors, "imei2", imei2, accept_printed, required=False)
     if imei2 and imei2 == imei1:
         errors.append({"field": "imei2", "message": "The two IMEI numbers must be different."})
     if price <= 0:
@@ -155,7 +165,10 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
             )
         )
 
-    audit(db, user_id, "sale_created", "sale", sale.id, f"{sale.brand} {sale.model} for {customer.name}")
+    detail = f"{sale.brand} {sale.model} for {customer.name}"
+    if payload.get("accept_printed_imei"):
+        detail += f"; IMEI accepted as printed ({sale.imei1})"
+    audit(db, user_id, "sale_created", "sale", sale.id, detail)
     refresh_statuses(db)
     db.commit()
     db.refresh(sale)

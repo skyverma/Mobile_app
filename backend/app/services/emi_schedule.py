@@ -24,6 +24,18 @@ def imei_is_valid(imei: str) -> bool:
     return total % 10 == 0
 
 
+def imei_check(imei: str) -> str:
+    """Why an IMEI cannot be saved. Empty string means it passes."""
+    digits = "".join(ch for ch in imei if ch.isdigit())
+    if not digits:
+        return "missing"
+    if len(digits) != 15:
+        return "length"
+    if not imei_is_valid(digits):
+        return "check"
+    return "ok"
+
+
 def mobile_is_valid(mobile: str) -> bool:
     return len(mobile) == 10 and mobile.isdigit() and mobile[0] in "6789"
 

@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.emi_schedule import imei_is_valid
+from app.services.ai_extract import fill_sale_fields, merge_fields, normalize_ai
+from app.services.sheet_import import image_format, parse_csv, parse_xlsx
 from app.services.voice_extract import extract_sale_fields
 
 
@@ -30,6 +32,109 @@ def test_voice_extracts_hinglish_sale():
     assert parsed["emi_count"] == 9
     assert parsed["payment_type"] == "emi"
     assert imei_is_valid(parsed["imei1"])
+
+
+def test_english_and_hindi_sentences():
+    english = extract_sale_fields(
+        "Sold Samsung A35 to Rohit Kumar, IMEI 356938035643809, mobile 9876543210, price fifty thousand, advance 5000, 9 EMI"
+    )
+    assert english["name"] == "Rohit Kumar"
+    assert english["brand"] == "Samsung"
+    assert english["model"] == "A35"
+    assert english["sale_price"] == 50000
+    assert english["down_payment"] == 5000
+    assert english["emi_count"] == 9
+
+    hindi = extract_sale_fields(
+        "रोहित कुमार को सैमसंग ए35 बेचा, IMEI 356938035643809, मोबाइल 9876543210, पचास हजार, 5000 एडवांस, 9 ईएमआई"
+    )
+    assert hindi["name"] == "रोहित कुमार"
+    assert hindi["brand"] == "Samsung"
+    assert hindi["model"] == "ए35"
+    assert hindi["mobile"] == "9876543210"
+    assert hindi["sale_price"] == 50000
+    assert hindi["emi_count"] == 9
+    assert hindi["payment_type"] == "emi"
+
+
+def test_ai_fields_override_a_partial_guess():
+    rules = extract_sale_fields("Rohit")
+    merged = merge_fields(
+        rules,
+        normalize_ai(
+            {
+                "name": "रोहित कुमार",
+                "mobile": "+91 9876543210",
+                "brand": "Samsung",
+                "model": "A35",
+                "imei1": "3569 3803 5643 809",
+                "sale_price": "50,000",
+                "down_payment": 5000,
+                "emi_count": 9,
+                "payment_type": "emi",
+                "address": "Abohar",
+                "variant_color": "Black",
+                "notes": "",
+            }
+        ),
+    )
+    assert merged["source"] == "ai"
+    assert merged["name"] == "रोहित कुमार"
+    assert merged["mobile"] == "9876543210"
+    assert merged["imei1"] == "356938035643809"
+    assert merged["sale_price"] == 50000
+    assert merged["warnings"] == []
+    cleaned = normalize_ai({"imei1": "202022020202020", "imei2": "202022020202020", "variant_color": "greem"})
+    assert cleaned["imei2"] == ""
+    assert cleaned["variant_color"] == "Green"
+    from app.services.emi_schedule import imei_check
+
+    assert imei_check("202022020202020") == "check"
+    assert imei_check("356938035643809") == "ok"
+    assert imei_check("12345") == "length"
+    from app.core.config import settings
+
+    saved_key = settings.aws_bedrock_access_key_id
+    saved_secret = settings.aws_bedrock_secret_access_key
+    saved_openai = settings.openai_api_key
+    settings.aws_bedrock_access_key_id = ""
+    settings.aws_bedrock_secret_access_key = ""
+    settings.openai_api_key = ""
+    try:
+        assert fill_sale_fields("hello", "en")["source"] == "rules"
+    finally:
+        settings.aws_bedrock_access_key_id = saved_key
+        settings.aws_bedrock_secret_access_key = saved_secret
+        settings.openai_api_key = saved_openai
+
+
+def test_sheet_import_reads_csv_and_excel():
+    csv_file = (
+        "Customer,Mobile,Brand,Model,IMEI,Price,Colour\n"
+        "Rohit Kumar,9876543210,Samsung,A35,356938035643809,50000,Black\n"
+        "Aman,9812345670,Vivo,Y28,,20000,\n"
+    ).encode()
+    rows = parse_csv(csv_file)
+    assert rows[0]["ready"] is True
+    assert rows[0]["brand"] == "Samsung"
+    assert rows[0]["imei1"] == "356938035643809"
+    assert rows[0]["sale_price"] == 50000
+    assert rows[1]["ready"] is False
+    assert "imei1" in rows[1]["missing"]
+    assert image_format(b"not-a-photo") is None
+
+    from io import BytesIO
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["ग्राहक", "मोबाइल", "ब्रांड", "मॉडल", "IMEI", "कीमत"])
+    sheet.append(["Rohit Kumar", "9876543210", "Samsung", "A35", "356938035643809", 20000])
+    buffer = BytesIO()
+    book.save(buffer)
+    excel_rows = parse_xlsx(buffer.getvalue())
+    assert excel_rows[0]["name"] == "Rohit Kumar"
+    assert excel_rows[0]["ready"] is True
 
 
 def test_owner_flow():
@@ -96,3 +201,34 @@ def test_owner_flow():
             },
         )
         assert bad.status_code == 422
+
+        rejected = client.post(
+            "/api/sales",
+            headers=headers,
+            json={
+                "name": "Printed Imei",
+                "mobile": "9811111111",
+                "brand": "Vivo",
+                "model": "Y28",
+                "imei1": "213234985958495",
+                "sale_price": 10000,
+                "payment_type": "cash",
+            },
+        )
+        assert rejected.status_code == 422
+
+        accepted = client.post(
+            "/api/sales",
+            headers=headers,
+            json={
+                "name": "Printed Imei",
+                "mobile": "9811111111",
+                "brand": "Vivo",
+                "model": "Y28",
+                "imei1": "213234985958495",
+                "sale_price": 10000,
+                "payment_type": "cash",
+                "accept_printed_imei": True,
+            },
+        )
+        assert accepted.status_code == 200

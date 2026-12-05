@@ -19,24 +19,41 @@ NUMBER_WORDS = {
     "eleven": 11, "twelve": 12, "twenty": 20, "thirty": 30, "forty": 40,
     "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
     "hundred": 100, "thousand": 1000,
+    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पांच": 5, "पाँच": 5, "छह": 6, "छः": 6,
+    "सात": 7, "आठ": 8, "नौ": 9, "दस": 10, "बीस": 20, "तीस": 30, "चालीस": 40,
+    "पच्चीस": 25, "पचास": 50, "साठ": 60, "सत्तर": 70, "अस्सी": 80, "नब्बे": 90,
+    "सौ": 100, "हजार": 1000, "हज़ार": 1000, "लाख": 100000,
 }
 
-BRANDS = [
-    "samsung", "apple", "iphone", "xiaomi", "redmi", "vivo", "oppo", "realme",
-    "oneplus", "nokia", "motorola", "google", "pixel", "nothing", "iqoo",
-    "poco", "infinix", "tecno", "lava", "micromax",
-]
-COLORS = {
-    "black", "white", "blue", "green", "gold", "silver", "purple", "grey",
-    "gray", "red", "pink", "violet", "cream", "yellow", "midnight", "graphite",
+BRAND_ALIASES = {
+    "samsung": "Samsung", "सैमसंग": "Samsung", "सैमसंग": "Samsung",
+    "apple": "Apple", "ऐपल": "Apple", "iphone": "iPhone", "आईफोन": "iPhone",
+    "xiaomi": "Xiaomi", "शाओमी": "Xiaomi", "redmi": "Redmi", "रेडमी": "Redmi",
+    "vivo": "Vivo", "विवो": "Vivo", "oppo": "Oppo", "ओप्पो": "Oppo",
+    "realme": "Realme", "रियलमी": "Realme", "oneplus": "OnePlus", "वनप्लस": "OnePlus",
+    "nokia": "Nokia", "नोकिया": "Nokia", "motorola": "Motorola", "मोटोरोला": "Motorola",
+    "google": "Google", "pixel": "Pixel", "nothing": "Nothing", "iqoo": "iQOO",
+    "poco": "Poco", "पोको": "Poco", "infinix": "Infinix", "tecno": "Tecno",
+    "lava": "Lava", "micromax": "Micromax",
+}
+COLOR_ALIASES = {
+    "black": "Black", "काला": "Black", "white": "White", "सफेद": "White",
+    "blue": "Blue", "नीला": "Blue", "green": "Green", "हरा": "Green",
+    "gold": "Gold", "गोल्ड": "Gold", "silver": "Silver", "सिल्वर": "Silver",
+    "purple": "Purple", "grey": "Grey", "gray": "Gray", "ग्रे": "Gray",
+    "red": "Red", "लाल": "Red", "pink": "Pink", "yellow": "Yellow",
+    "midnight": "Midnight", "graphite": "Graphite", "cream": "Cream", "violet": "Violet",
 }
 STOP_WORDS = {
-    "becha", "bicha", "bech", "bechi", "sold", "sell", "ko", "mein", "me",
-    "ka", "ki", "ke", "imei", "emi", "advance", "down", "payment", "mobile",
-    "number", "phone", "address", "pata", "customer",
+    "becha", "bicha", "bech", "bechi", "sold", "sell", "ko", "को", "mein", "me",
+    "ka", "ki", "ke", "का", "की", "के", "imei", "emi", "advance", "down", "payment",
+    "mobile", "मोबाइल", "number", "phone", "address", "pata", "पता", "customer",
+    "to", "for", "price", "कीमत", "रुपये", "रुपए", "बेचा", "बेची", "बेच",
+    "एडवांस", "अग्रिम", "a", "an", "the",
 }
-EMI_MARKERS = {"emi", "emis", "kisht", "kist", "installment", "installments"}
-DOWN_MARKERS = {"advance", "down", "token", "booking", "deposit"}
+EMI_MARKERS = {"emi", "emis", "kisht", "kist", "installment", "installments", "ईएमआई", "इएमआई", "किस्त", "किश्त"}
+DOWN_MARKERS = {"advance", "down", "token", "booking", "deposit", "एडवांस", "अग्रिम", "ऐडवांस"}
+NAME_STOPS = {"for", "at", "imei", "price", "mobile", "phone", "with", "and", "emi", "address", "pata", "कीमत", "मोबाइल"}
 
 
 def _consume_number(tokens: list[str], index: int) -> tuple[int, int]:
@@ -64,7 +81,7 @@ def _consume_number(tokens: list[str], index: int) -> tuple[int, int]:
 def extract_sale_fields(text: str) -> dict:
     raw = text.strip()
     raw = re.sub(r"\d{1,3}(?:,\d{2,3})+", lambda match: match.group(0).replace(",", ""), raw)
-    cleaned = re.sub(r"[^\w\s]", " ", raw)
+    cleaned = re.sub(r"[^\w\u0900-\u097F\s]", " ", raw)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     imeis = re.findall(r"(?<!\d)(\d{15})(?!\d)", cleaned)
     mobiles = [item for item in re.findall(r"(?<!\d)([6-9]\d{9})(?!\d)", cleaned) if item not in imeis]
@@ -90,9 +107,14 @@ def extract_sale_fields(text: str) -> dict:
     for value, start, end in amounts:
         after_word = tokens[end] if end < len(tokens) else ""
         before_word = tokens[start - 1] if start else ""
+        marker_introduces_amount = False
+        if after_word in DOWN_MARKERS and end + 1 < len(tokens):
+            nxt = tokens[end + 1]
+            after_next = tokens[end + 2] if end + 2 < len(tokens) else ""
+            marker_introduces_amount = (nxt.isdigit() or nxt in NUMBER_WORDS) and after_next not in EMI_MARKERS
         if value <= 60 and after_word in EMI_MARKERS:
             emi_count = value
-        elif after_word in DOWN_MARKERS or before_word in DOWN_MARKERS:
+        elif (after_word in DOWN_MARKERS or before_word in DOWN_MARKERS) and not marker_introduces_amount:
             down_payment = value
         elif value >= 100:
             money.append(value)
@@ -104,39 +126,47 @@ def extract_sale_fields(text: str) -> dict:
             down_payment = min(smaller)
 
     name = ""
-    name_match = re.search(r"^(.+?)\s+ko\b", raw, flags=re.IGNORECASE)
+    name_match = re.search(r"^(.+?)\s+(?:ko\b|को)", raw, flags=re.IGNORECASE)
     if name_match:
         name = name_match.group(1).strip(" ,.")
     else:
-        named = re.search(r"(?:customer|name)\s+([A-Za-z][A-Za-z ]{1,40})", raw, flags=re.IGNORECASE)
+        named = re.search(r"(?:customer|name|ग्राहक)\s+([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F ]{1,40})", raw, flags=re.IGNORECASE)
+        if not named:
+            named = re.search(r"\bto\s+([A-Za-z][A-Za-z]+(?:\s+[A-Za-z]+){0,3})", raw, flags=re.IGNORECASE)
         if named:
-            name = named.group(1).strip()
-    name = " ".join(part.capitalize() for part in name.split())
+            kept = []
+            for word in named.group(1).replace(",", " ").split():
+                if word.lower() in NAME_STOPS:
+                    break
+                kept.append(word)
+            name = " ".join(kept[:4])
+    name = " ".join(part.capitalize() if part.isascii() else part for part in name.split())
 
     brand = ""
     model = ""
     color = ""
     for position, token in enumerate(tokens):
-        if token in BRANDS:
-            brand = "iPhone" if token == "iphone" else token.capitalize()
+        if token in BRAND_ALIASES:
+            brand = BRAND_ALIASES[token]
             model_parts = []
             for follow in original_tokens[position + 1:position + 4]:
-                if follow.lower() in STOP_WORDS or follow.lower() in NUMBER_WORDS or follow.isdigit():
+                lowered = follow.lower()
+                if lowered in STOP_WORDS or lowered in NUMBER_WORDS or follow.isdigit():
                     break
-                if follow.lower() in COLORS:
-                    color = follow.capitalize()
+                if lowered in COLOR_ALIASES:
+                    color = COLOR_ALIASES[lowered]
                     continue
                 model_parts.append(follow)
             model = " ".join(model_parts)
             break
     if not color:
         for token in original_tokens:
-            if token.lower() in COLORS:
-                color = token.capitalize()
+            if token.lower() in COLOR_ALIASES:
+                color = COLOR_ALIASES[token.lower()]
                 break
 
     address = ""
-    address_match = re.search(r"(?:address|pata)\s+(.+)$", raw, flags=re.IGNORECASE)
+    address_match = re.search(r"(?:address|pata|पता)\s+(.+)$", raw, flags=re.IGNORECASE)
     if address_match:
         address = address_match.group(1).strip(" ,.")
 

@@ -1,20 +1,24 @@
+import json
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import get_current_user
 from app.models import User
+from app.services.ai_extract import fill_from_images, fill_sale_fields
 from app.services.sales import create_sale, validate_sale
-from app.services.voice_extract import extract_sale_fields
+from app.services.sheet_import import image_format, parse_csv, parse_xlsx
 
 router = APIRouter(prefix="/api/sales", tags=["sales"])
 
 
 class ExtractIn(BaseModel):
     text: str = Field(min_length=1)
+    language: str = "hi"
+    current: dict = Field(default_factory=dict)
 
 
 class SaleIn(BaseModel):
@@ -33,12 +37,70 @@ class SaleIn(BaseModel):
     voice_text: str = ""
     notes: str = ""
     reminder_consent: bool = True
+    accept_printed_imei: bool = False
     sale_date: date | None = None
 
 
 @router.post("/extract")
 def extract(body: ExtractIn, _user: User = Depends(get_current_user)):
-    return extract_sale_fields(body.text)
+    language = "en" if body.language == "en" else "hi"
+    return fill_sale_fields(body.text, language, body.current or None)
+
+
+@router.post("/extract-image")
+async def extract_image(
+    files: list[UploadFile] = File(...),
+    language: str = Form("hi"),
+    current: str = Form(""),
+    _user: User = Depends(get_current_user),
+):
+    if not files or len(files) > 4:
+        raise HTTPException(status_code=400, detail="Add 1 to 4 photos.")
+    images: list[tuple[str, bytes]] = []
+    for upload in files:
+        data = await upload.read()
+        if len(data) > 6_000_000:
+            raise HTTPException(status_code=400, detail="Each photo must be under 6 MB.")
+        fmt = image_format(data)
+        if not fmt:
+            raise HTTPException(status_code=400, detail="Use a JPG, PNG, or WEBP photo.")
+        images.append((fmt, data))
+    current_fields = {}
+    if current.strip():
+        try:
+            loaded = json.loads(current)
+            if isinstance(loaded, dict):
+                current_fields = loaded
+        except json.JSONDecodeError:
+            current_fields = {}
+    try:
+        return fill_from_images(images, "en" if language == "en" else "hi", current_fields or None)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="The photo could not be read. Type the missing fields.") from exc
+
+
+@router.post("/extract-sheet")
+async def extract_sheet(file: UploadFile = File(...), _user: User = Depends(get_current_user)):
+    data = await file.read()
+    if len(data) > 2_000_000:
+        raise HTTPException(status_code=400, detail="The file must be under 2 MB.")
+    name = (file.filename or "").lower()
+    try:
+        if name.endswith(".csv"):
+            rows = parse_csv(data)
+        elif name.endswith(".xlsx"):
+            rows = parse_xlsx(data)
+        else:
+            raise HTTPException(status_code=400, detail="Use a .csv or .xlsx file.")
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="That file could not be read. Save it as CSV or .xlsx.") from exc
+    return {"rows": rows}
 
 
 @router.post("")

@@ -33,6 +33,6 @@ The sample sale is Rohit Kumar, Samsung A35, ₹50,000 with ₹5,000 down and 9 
 - `frontend` is the React app (desktop and phone, installable as a PWA in a production build).
 - `backend` is the FastAPI API. SQLite is the default. Set `DATABASE_URL` to a Postgres URL when you move off the laptop.
 
-Voice fill works in the browser microphone and with typed Hindi, Hinglish, or English. Words such as "pachaas hazaar" become 50,000. WhatsApp reminders open a ready `wa.me` message. A job at 9:00 Asia/Kolkata marks due-soon and overdue installments.
+On New sale, choose हिन्दी or English, speak, then press Fill the form. The form is read by the same AWS Bedrock model as School ERP. The shop app reads those Bedrock keys from the School ERP `.env` and does not keep a second copy. WhatsApp reminders open a ready `wa.me` message. A job at 9:00 Asia/Kolkata marks due-soon and overdue installments.
 
 Change the shop name and password in `backend/.env` (copy from `.env.example`).
