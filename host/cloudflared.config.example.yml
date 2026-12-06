@@ -1,0 +1,9 @@
+# Copy to C:\Users\ASUS\.cloudflared\config.yml after: cloudflared tunnel create ledgo
+# Replace TUNNEL-ID with the id that command prints.
+tunnel: TUNNEL-ID
+credentials-file: C:\Users\ASUS\.cloudflared\TUNNEL-ID.json
+
+ingress:
+  - hostname: ledgo.dezoratechnologies.com
+    service: http://127.0.0.1:8000
+  - service: http_status:404

@@ -51,6 +51,7 @@ class Sale(Base):
     sale_price: Mapped[int] = mapped_column(Integer)
     payment_type: Mapped[str] = mapped_column(String(20))
     voice_text: Mapped[str] = mapped_column(Text, default="")
+    chat_log: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -104,6 +105,9 @@ class Payment(Base):
     mode: Mapped[str] = mapped_column(String(20))
     received_on: Mapped[date] = mapped_column(Date, index=True)
     receipt_no: Mapped[str] = mapped_column(String(30), unique=True)
+    proof_path: Mapped[str] = mapped_column(String(260), default="")
+    txn_ref: Mapped[str] = mapped_column(String(80), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
 
     sale: Mapped[Sale] = relationship(back_populates="payments")
     installment: Mapped[Installment | None] = relationship(back_populates="payments")

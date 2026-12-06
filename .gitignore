@@ -2,6 +2,7 @@ backend/.env
 backend/.venv/
 backend/dezora.db
 backend/test_dezora.db
+backend/uploads/
 backend/**/__pycache__/
 backend/.pytest_cache/
 frontend/node_modules/

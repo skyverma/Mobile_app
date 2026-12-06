@@ -16,6 +16,7 @@ type Sale = {
   balance: number;
   payment_type: string;
   emi_status: string;
+  chat: Array<{ role: "you" | "shop"; text: string }>;
   installments: Array<{ number: number; due_date: string; amount: number; status: string }>;
 };
 type Detail = Customer & { reminder_consent: boolean; sales: Sale[] };
@@ -77,6 +78,14 @@ export function CustomersPage() {
                       <StatusPill status={sale.emi_status} />
                     </div>
                     <p className="mt-2 text-sm">Price {inr(sale.sale_price)} · Received {inr(sale.received)} · Balance {inr(sale.balance)}</p>
+                    {sale.chat.length > 0 && (
+                      <div className="mt-3 space-y-2">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-trinity-faint">Sale chat</p>
+                        {sale.chat.map((turn, index) => (
+                          <p key={`${sale.id}-chat-${index}`} className={`max-w-[90%] rounded-2xl px-3 py-2 text-sm ${turn.role === "you" ? "ml-auto bg-trinity-navy text-white" : "bg-white text-trinity-ink"}`}>{turn.text}</p>
+                        ))}
+                      </div>
+                    )}
                     {sale.installments.length > 0 && (
                       <ul className="mt-2 space-y-1 text-sm text-trinity-muted">
                         {sale.installments.map((row) => (

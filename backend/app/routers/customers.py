@@ -1,3 +1,5 @@
+import json
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
@@ -7,6 +9,26 @@ from app.core.security import get_current_user
 from app.models import Customer, EmiPlan, Sale, User
 
 router = APIRouter(prefix="/api/customers", tags=["customers"])
+
+
+def stored_chat(raw: str) -> list[dict]:
+    if not raw:
+        return []
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(loaded, list):
+        return []
+    turns = []
+    for item in loaded:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        turns.append({"role": "you" if item.get("role") == "you" else "shop", "text": text})
+    return turns
 
 
 def customer_sales(customer: Customer) -> list[dict]:
@@ -28,6 +50,7 @@ def customer_sales(customer: Customer) -> list[dict]:
                 "received": received,
                 "balance": sale.sale_price - received,
                 "emi_status": plan.status if plan else "paid",
+                "chat": stored_chat(getattr(sale, "chat_log", "") or ""),
                 "installments": [
                     {
                         "number": row.number,

@@ -1,5 +1,5 @@
-import { Info, Mic, Paperclip, Square } from "lucide-react";
-import { ChangeEvent, FormEvent, Fragment, useMemo, useRef, useState } from "react";
+import { Check, FileSpreadsheet, FileText, Image as ImageIcon, Info, Mic, Plus, ScanLine, Send, Settings, Square } from "lucide-react";
+import { ChangeEvent, FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -105,6 +105,50 @@ const missingNames: Record<string, string> = {
   sale_price: "Price",
 };
 
+type ChatTurn = { id: number; from: "you" | "shop"; text: string };
+
+const CHAT_KEY = "dezora_sale_chat";
+const welcomeTurn: ChatTurn = {
+  id: 0,
+  from: "shop",
+  text: "Describe the sale in English. Use + to add a photo or file. The gear beside the mic changes language.",
+};
+
+type StoredChat = {
+  turns: ChatTurn[];
+  nextId: number;
+  draft: Draft;
+  speechLang: "en" | "hi";
+  acceptPrinted: boolean;
+  guide: boolean;
+  transcript: string;
+};
+
+function readStoredChat(): StoredChat | null {
+  try {
+    const raw = localStorage.getItem(CHAT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredChat>;
+    if (!Array.isArray(parsed.turns) || parsed.turns.length === 0) return null;
+    const turns = parsed.turns.filter(
+      (turn): turn is ChatTurn =>
+        Boolean(turn) && (turn.from === "you" || turn.from === "shop") && typeof turn.text === "string" && typeof turn.id === "number",
+    );
+    if (!turns.length) return null;
+    return {
+      turns,
+      nextId: Number(parsed.nextId) || turns.length,
+      draft: { ...emptyDraft, ...(parsed.draft ?? {}) },
+      speechLang: parsed.speechLang === "hi" ? "hi" : "en",
+      acceptPrinted: Boolean(parsed.acceptPrinted),
+      guide: Boolean(parsed.guide),
+      transcript: typeof parsed.transcript === "string" ? parsed.transcript : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 function imeiHint(value: string) {
   const digits = value.replace(/\D/g, "");
   if (!digits) return "15 digits on the box. The last digit is a check digit. / बॉक्स के 15 अंक, आखिरी अंक चेक है।";
@@ -116,26 +160,36 @@ function imeiHint(value: string) {
 export function SalePage() {
   const { token } = useAuth();
   const navigate = useNavigate();
-  const [speechLang, setSpeechLang] = useState<"hi" | "en">("hi");
-  const [transcript, setTranscript] = useState("");
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [savedChat] = useState(() => readStoredChat());
+  const [speechLang, setSpeechLang] = useState<"hi" | "en">(savedChat?.speechLang ?? "en");
+  const [transcript, setTranscript] = useState(savedChat?.transcript ?? "");
+  const [draft, setDraft] = useState<Draft>(savedChat?.draft ?? emptyDraft);
   const [heard, setHeard] = useState<string[]>([]);
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState<"extract" | "save" | "">("");
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [scanNote, setScanNote] = useState("");
-  const [acceptPrinted, setAcceptPrinted] = useState(false);
+  const [acceptPrinted, setAcceptPrinted] = useState(savedChat?.acceptPrinted ?? false);
   const [imeiHelpOpen, setImeiHelpOpen] = useState(false);
-  const [guide, setGuide] = useState(false);
+  const [guide, setGuide] = useState(savedChat?.guide ?? false);
   const [answer, setAnswer] = useState("");
-  const [attachOpen, setAttachOpen] = useState(false);
   const [sheetRows, setSheetRows] = useState<ParsedSale[]>([]);
+  const [turns, setTurns] = useState<ChatTurn[]>(savedChat?.turns ?? [welcomeTurn]);
+  const [sectionsOpen, setSectionsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const turnId = useRef(savedChat?.nextId ?? 1);
+  const chatEnd = useRef<HTMLDivElement | null>(null);
   const recognition = useRef<SpeechRecognition | null>(null);
+  const keepListening = useRef(false);
+  const heardBase = useRef("");
+  const spoken = useRef("");
+  const listenGeneration = useRef(0);
   const imeiRef = useRef<HTMLInputElement | null>(null);
   const imageRef = useRef<HTMLInputElement | null>(null);
   const excelRef = useRef<HTMLInputElement | null>(null);
   const csvRef = useRef<HTMLInputElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const price = Number(draft.sale_price || 0);
   const down = Number(draft.down_payment || 0);
@@ -209,77 +263,196 @@ export function SalePage() {
     return changed.length;
   }
 
+  useEffect(() => {
+    const payload: StoredChat = {
+      turns,
+      nextId: turnId.current,
+      draft,
+      speechLang,
+      acceptPrinted,
+      guide,
+      transcript,
+    };
+    localStorage.setItem(CHAT_KEY, JSON.stringify(payload));
+  }, [acceptPrinted, draft, guide, speechLang, transcript, turns]);
+
+  function say(from: "you" | "shop", text: string) {
+    const id = turnId.current;
+    turnId.current += 1;
+    setTurns((current) => [...current, { id, from, text }]);
+  }
+
   function answerQuestion() {
     if (!nextQuestion || !answer.trim()) return;
+    say("you", answer.trim());
     update(nextQuestion.key, answer.trim());
     setAnswer("");
   }
 
+  useEffect(() => {
+    chatEnd.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [turns, nextQuestion, listening, sheetRows.length]);
+
+  useEffect(() => {
+    const box = composerRef.current;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${Math.min(box.scrollHeight, 280)}px`;
+  }, [transcript, answer, nextQuestion]);
+
   function startSpeech() {
     const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Ctor) {
-      setError("This browser has no microphone speech tool. Type the sale instead.");
+      setError("This browser has no microphone. Type the sale instead. / इस ब्राउज़र में माइक नहीं है। लिखकर भरें।");
       return;
     }
+    const generation = listenGeneration.current + 1;
+    listenGeneration.current = generation;
+    const previous = recognition.current;
+    recognition.current = null;
+    keepListening.current = false;
+    previous?.stop();
     const session = new Ctor();
     session.lang = speechLang === "hi" ? "hi-IN" : "en-IN";
     session.interimResults = true;
-    session.continuous = false;
+    session.continuous = true;
+    heardBase.current = transcript.trim();
+    spoken.current = transcript.trim();
+    let lastStart = 0;
+    let quickEnds = 0;
     session.onresult = (event) => {
-      let said = "";
-      for (let index = 0; index < event.results.length; index += 1) said += event.results[index][0].transcript;
-      setTranscript(said);
+      let interim = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const piece = event.results[index][0].transcript.trim();
+        if (!piece) continue;
+        if (event.results[index].isFinal) heardBase.current = [heardBase.current, piece].filter(Boolean).join(" ");
+        else interim = [interim, piece].filter(Boolean).join(" ");
+      }
+      const combined = [heardBase.current, interim].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+      spoken.current = combined;
+      setTranscript(combined);
+      quickEnds = 0;
     };
-    session.onerror = () => setError("The microphone could not hear that. Try again or type it.");
-    session.onend = () => setListening(false);
+    session.onerror = (event) => {
+      const code = (event as Event & { error?: string }).error || "";
+      if (code === "no-speech" || code === "aborted") return;
+      keepListening.current = false;
+      setListening(false);
+      setError(code === "not-allowed"
+        ? "Allow the microphone in the browser, then tap the mic again. / ब्राउज़र में माइक की अनुमति दें।"
+        : "The microphone stopped. Tap it again or type the sale. / माइक रुक गया। फिर से दबाएँ या लिखें।");
+    };
+    session.onend = () => {
+      heardBase.current = spoken.current;
+      if (!keepListening.current || listenGeneration.current !== generation) {
+        if (listenGeneration.current === generation) setListening(false);
+        return;
+      }
+      if (Date.now() - lastStart < 500) {
+        quickEnds += 1;
+        if (quickEnds > 4) {
+          keepListening.current = false;
+          setListening(false);
+          setError("The microphone stopped. Tap it again or type the sale. / माइक रुक गया। फिर से दबाएँ या लिखें।");
+          return;
+        }
+      } else {
+        quickEnds = 0;
+      }
+      window.setTimeout(() => {
+        if (!keepListening.current || listenGeneration.current !== generation) return;
+        try {
+          lastStart = Date.now();
+          session.start();
+        } catch {
+          keepListening.current = false;
+          setListening(false);
+        }
+      }, 250);
+    };
     recognition.current = session;
+    keepListening.current = true;
     setError("");
     setListening(true);
+    lastStart = Date.now();
     session.start();
   }
 
   function stopSpeech() {
+    listenGeneration.current += 1;
+    keepListening.current = false;
     recognition.current?.stop();
+    recognition.current = null;
     setListening(false);
   }
 
+  useEffect(() => () => {
+    keepListening.current = false;
+    recognition.current?.stop();
+  }, []);
+
   async function fillFromSpeech() {
+    if (listening) stopSpeech();
     if (!transcript.trim()) {
       setError("Say the sale, or type it, before filling the form.");
       return;
     }
     setBusy("extract");
+    const said = transcript.trim();
+    if (!said) {
+      setError("Say the sale, or type it, before filling the form.");
+      return;
+    }
+    say("you", said);
+    setBusy("extract");
     setError("");
     try {
-      const parsed = await api<ParsedSale>("/api/sales/extract", { method: "POST", body: JSON.stringify({ text: transcript, language: speechLang, current: draft }) }, token);
-      const talksPayment = /emi|किस्त|advance|एडवांस|cash|नकद|upi|card|अग्रिम/i.test(transcript);
+      const parsed = await api<ParsedSale>("/api/sales/extract", { method: "POST", body: JSON.stringify({ text: said, language: speechLang, current: draft }) }, token);
+      const talksPayment = /emi|किस्त|advance|एडवांस|cash|नकद|upi|card|अग्रिम/i.test(said);
       const changed = applyParsed(parsed, "partial", talksPayment);
       setTranscript("");
-      if (!changed) setError(speechLang === "hi" ? "इस बात में कोई नया फ़ील्ड नहीं मिला। दोबारा बोलें।" : "Nothing new was found in that sentence. Say the missing part again.");
+      if (!changed) {
+        const note = speechLang === "hi" ? "इस बात में कोई नया फ़ील्ड नहीं मिला। दोबारा बोलें।" : "Nothing new was found in that sentence. Say the missing part again.";
+        setError(note);
+        say("shop", note);
+      } else {
+        say("shop", "I filled what I could. Answer the next question in this chat.");
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not read that sale.");
+      const note = err instanceof ApiError ? err.message : "Could not read that sale.";
+      setError(note);
+      say("shop", note);
     } finally {
       setBusy("");
     }
   }
 
   async function onImages(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files ?? []);
+    const files = Array.from(event.target.files ?? []).slice(0, 4);
     event.target.value = "";
-    setAttachOpen(false);
+    setSectionsOpen(false);
     if (!files.length) return;
+    say("you", files.length === 1 ? "Photo attached." : `${files.length} photos attached.`);
     setBusy("extract");
     setError("");
     const body = new FormData();
-    files.slice(0, 4).forEach((file) => body.append("files", file));
+    files.forEach((file) => body.append("files", file));
     body.append("language", speechLang);
     body.append("current", JSON.stringify(draft));
     try {
       const parsed = await api<ParsedSale>("/api/sales/extract-image", { method: "POST", body }, token);
       const changed = applyParsed(parsed, "partial");
-      if (!changed) setError(speechLang === "hi" ? "फोटो में कोई फ़ील्ड नहीं मिला। अगला सवाल भरें।" : "No fields were readable in the photo. Answer the next question.");
+      if (!changed) {
+        const note = speechLang === "hi" ? "फोटो में कोई फ़ील्ड नहीं मिला। अगला सवाल भरें।" : "No fields were readable in the photo. Answer the next question.";
+        setError(note);
+        say("shop", note);
+      } else {
+        say("shop", "I read the photo and filled what I could. Answer the next question here.");
+      }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not read that photo.");
+      const note = err instanceof ApiError ? err.message : "Could not read that photo.";
+      setError(note);
+      say("shop", note);
     } finally {
       setBusy("");
     }
@@ -288,8 +461,9 @@ export function SalePage() {
   async function onSheet(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
-    setAttachOpen(false);
+    setSectionsOpen(false);
     if (!file) return;
+    say("you", `File attached: ${file.name}`);
     setBusy("extract");
     setError("");
     const body = new FormData();
@@ -299,11 +473,16 @@ export function SalePage() {
       if (parsed.rows.length === 1) {
         applyParsed(parsed.rows[0], "record");
         setSheetRows([]);
+        say("shop", "I filled the form from that file. Answer the next question here.");
       } else {
         setSheetRows(parsed.rows);
+        const ready = parsed.rows.filter((row) => row.ready).length;
+        say("shop", `${parsed.rows.length} sales are in this file. ${ready} can be saved now. The rest can be filled from this chat.`);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not read that file.");
+      const note = err instanceof ApiError ? err.message : "Could not read that file.";
+      setError(note);
+      say("shop", note);
     } finally {
       setBusy("");
     }
@@ -411,10 +590,15 @@ export function SalePage() {
             emi_count: draft.payment_type === "emi" ? count : 0,
             voice_text: transcript,
             accept_printed_imei: acceptPrinted,
+            chat: [
+              ...turns.filter((turn) => turn.text.trim()).map((turn) => ({ role: turn.from, text: turn.text.trim() })),
+              ...(transcript.trim() ? [{ role: "you" as const, text: transcript.trim() }] : []),
+            ],
           }),
         },
         token,
       );
+      localStorage.removeItem(CHAT_KEY);
       navigate("/emi", { state: { saved: `${draft.name} · ${draft.brand} ${draft.model}` } });
     } catch (err) {
       if (err instanceof ApiError && Array.isArray(err.detail)) {
@@ -440,127 +624,155 @@ export function SalePage() {
         <p className="text-sm font-semibold text-trinity-blue">Sales register</p>
         <h1 className="text-3xl font-bold text-trinity-navy">New sale</h1>
       </div>
-      <section className="rounded-3xl bg-white p-5 shadow-card">
-        <div className="flex flex-wrap items-center gap-4">
-          <button
-            type="button"
-            onClick={listening ? stopSpeech : startSpeech}
-            className="grid h-20 w-20 place-items-center rounded-full bg-trinity-yellow text-trinity-navy"
-            aria-label={listening ? "Stop microphone" : "Start microphone"}
-          >
-            {listening ? <Square /> : <Mic size={28} />}
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className="font-bold text-trinity-navy">{listening ? (speechLang === "hi" ? "सुन रहा है…" : "Listening…") : "Tap the mic and speak / बोलें"}</p>
-            <p className="text-sm text-trinity-muted">
-              {speechLang === "hi"
-                ? "उदाहरण: रोहित कुमार को Samsung A35 बेचा, पचास हजार, 5000 एडवांस, 9 EMI।"
-                : "Example: Sold Samsung A35 to Rohit Kumar for fifty thousand, 5000 advance, 9 EMI."}
-            </p>
-            <div className="mt-3 flex gap-2">
-              <button type="button" onClick={() => setSpeechLang("hi")} className={`rounded-full px-3 py-1 text-sm font-semibold ${speechLang === "hi" ? "bg-trinity-yellow text-trinity-ink" : "bg-trinity-paper text-trinity-muted"}`}>हिन्दी</button>
-              <button type="button" onClick={() => setSpeechLang("en")} className={`rounded-full px-3 py-1 text-sm font-semibold ${speechLang === "en" ? "bg-trinity-yellow text-trinity-ink" : "bg-trinity-paper text-trinity-muted"}`}>English</button>
+      <section className="relative z-10 overflow-visible rounded-3xl bg-white shadow-card">
+        <div className="border-b border-black/5 px-4 py-3">
+          <p className="font-bold text-trinity-navy">Sale chat</p>
+          <p className="text-xs text-trinity-muted">{speechLang === "en" ? "English" : "हिन्दी"}{listening ? " · listening" : ""}</p>
+        </div>
+        <div className="max-h-96 space-y-3 overflow-auto bg-[#f7f8fa] px-4 py-4">
+          {turns.map((turn) => (
+            <div key={turn.id} className={`flex ${turn.from === "you" ? "justify-end" : "justify-start"}`}>
+              <p className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${turn.from === "you" ? "bg-trinity-navy text-white" : "bg-white text-trinity-ink shadow-card"}`}>{turn.text}</p>
             </div>
-            {listening && (
-              <div className="mt-3 flex h-8 items-end gap-1">
-                {[0, 1, 2, 3, 4, 5, 6].map((bar) => (
-                  <span key={bar} className="wave-bar h-8 w-1.5 rounded-full bg-trinity-blue" style={{ animationDelay: `${bar * 0.1}s` }} />
+          ))}
+          {listening && (
+            <div className="flex items-end gap-1">
+              {[0, 1, 2, 3, 4].map((bar) => (
+                <span key={bar} className="wave-bar h-6 w-1.5 rounded-full bg-trinity-blue" style={{ animationDelay: `${bar * 0.1}s` }} />
+              ))}
+              <button type="button" onClick={stopSpeech} className="ml-2 inline-flex items-center gap-1 rounded-full bg-trinity-navy px-3 py-1 text-xs font-semibold text-white">
+                <Square size={12} /> Stop
+              </button>
+            </div>
+          )}
+          {scanNote && <p className="text-sm text-trinity-muted">{scanNote}</p>}
+          {sheetRows.length > 0 && (
+            <div className="rounded-2xl bg-white p-3 shadow-card">
+              <p className="text-sm font-semibold text-trinity-ink">{sheetRows.length} sales in this file. {sheetRows.filter((row) => row.ready).length} can be saved now.</p>
+              <div className="mt-2 max-h-40 space-y-2 overflow-auto">
+                {sheetRows.map((row, index) => (
+                  <div key={`${row.imei1}-${index}`} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <span>{row.name || "No name"} · {row.brand} {row.model} · {row.sale_price ? inr(row.sale_price) : "No price"}</span>
+                    {row.ready ? <span className="text-emerald-700">Ready</span> : (
+                      <button type="button" onClick={() => applyParsed(row, "record")} className="font-semibold text-trinity-blue">Fill and answer · {(row.missing || []).map((key) => missingNames[key] || key).join(", ")}</button>
+                    )}
+                  </div>
                 ))}
               </div>
-            )}
-          </div>
+              {sheetRows.some((row) => row.ready) && (
+                <button type="button" onClick={saveReadyRows} disabled={busy !== ""} className="mt-3 rounded-2xl bg-trinity-navy px-4 py-2 text-sm font-semibold text-white">Save ready sales</button>
+              )}
+            </div>
+          )}
+          {guide && nextQuestion && (
+            <div className="rounded-2xl bg-trinity-wash px-3 py-2 text-sm font-semibold text-trinity-navy">{nextQuestion.prompt}</div>
+          )}
+          {guide && !nextQuestion && (
+            <p className="rounded-2xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">All required fields are filled. Check the form and save.</p>
+          )}
+          {error && <p className="text-sm text-red-700">{error}</p>}
+          <div ref={chatEnd} />
         </div>
-        <textarea
-          className="mt-4 min-h-24 w-full rounded-2xl border border-black/10 px-3 py-3 outline-none"
-          placeholder={missing.length ? `Still needed: ${missing.join(", ")}` : speechLang === "hi" ? "या यहाँ हिन्दी में लिखें" : "Or type the sale in English"}
-          value={transcript}
-          onChange={(event) => setTranscript(event.target.value)}
-        />
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" onClick={fillFromSpeech} disabled={busy !== ""} className="rounded-2xl bg-trinity-navy px-4 py-2 text-sm font-semibold text-white">
-            {busy === "extract" ? "Reading…" : heard.length ? "Add the next part / अगला हिस्सा जोड़ें" : "Fill the form / फॉर्म भरें"}
-          </button>
-          <button type="button" onClick={() => setTranscript("")} className="rounded-2xl px-4 py-2 text-sm font-semibold text-trinity-muted">
-            Clear sentence / वाक्य मिटाएँ
-          </button>
-          <button type="button" onClick={scanImei} className="rounded-2xl px-4 py-2 text-sm font-semibold text-trinity-blue">
-            Scan IMEI
-          </button>
-          <div className="relative">
-            <button type="button" onClick={() => setAttachOpen((open) => !open)} className="inline-flex items-center gap-2 rounded-2xl px-4 py-2 text-sm font-semibold text-trinity-navy">
-              <Paperclip size={16} />
-              Attach / जोड़ें
-            </button>
-            {attachOpen && (
-              <div className="absolute left-0 z-10 mt-2 w-52 rounded-2xl bg-white p-2 shadow-card">
-                <button type="button" onClick={() => imageRef.current?.click()} className="block w-full rounded-xl px-3 py-2 text-left text-sm font-semibold text-trinity-ink hover:bg-trinity-wash">Photo / फोटो</button>
-                <button type="button" onClick={() => excelRef.current?.click()} className="block w-full rounded-xl px-3 py-2 text-left text-sm font-semibold text-trinity-ink hover:bg-trinity-wash">Excel</button>
-                <button type="button" onClick={() => csvRef.current?.click()} className="block w-full rounded-xl px-3 py-2 text-left text-sm font-semibold text-trinity-ink hover:bg-trinity-wash">CSV</button>
-              </div>
+        <div className="border-t border-black/5 p-3">
+          <div className="flex items-end gap-2 rounded-3xl border border-black/10 bg-white px-2 py-1.5">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => { setSettingsOpen(false); setSectionsOpen((open) => !open); }}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-trinity-navy hover:bg-trinity-paper"
+                aria-label="Add"
+                aria-expanded={sectionsOpen}
+              >
+                <Plus size={18} />
+              </button>
+              {sectionsOpen && (
+                <div className="absolute left-0 top-full z-30 mt-2 w-60 overflow-hidden rounded-xl border border-black/10 bg-white py-1 shadow-lg">
+                  <button type="button" onClick={() => { setSectionsOpen(false); imageRef.current?.click(); }} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
+                    <ImageIcon size={16} className="text-trinity-muted" />
+                    Photos
+                  </button>
+                  <button type="button" onClick={() => { setSectionsOpen(false); excelRef.current?.click(); }} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
+                    <FileSpreadsheet size={16} className="text-trinity-muted" />
+                    Excel
+                  </button>
+                  <button type="button" onClick={() => { setSectionsOpen(false); csvRef.current?.click(); }} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
+                    <FileText size={16} className="text-trinity-muted" />
+                    CSV
+                  </button>
+                  <button type="button" onClick={() => { setSectionsOpen(false); scanImei(); }} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
+                    <ScanLine size={16} className="text-trinity-muted" />
+                    Scan IMEI
+                  </button>
+                </div>
+              )}
+            </div>
+            <textarea
+              ref={composerRef}
+              rows={1}
+              className="max-h-[280px] min-h-10 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 outline-none"
+              placeholder={nextQuestion ? nextQuestion.placeholder : speechLang === "hi" ? "हिन्दी में लिखें" : "Describe the sale"}
+              value={nextQuestion ? answer : transcript}
+              onChange={(event) => (nextQuestion ? setAnswer(event.target.value) : setTranscript(event.target.value))}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  if (nextQuestion) answerQuestion();
+                  else void fillFromSpeech();
+                }
+              }}
+            />
+            {(nextQuestion ? answer.trim() : transcript.trim()) && (
+              <button
+                type="button"
+                onClick={() => (nextQuestion ? answerQuestion() : void fillFromSpeech())}
+                disabled={busy !== ""}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-trinity-navy disabled:opacity-60"
+                aria-label={nextQuestion ? "Answer" : "Send"}
+              >
+                <Send size={16} />
+              </button>
             )}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => { setSectionsOpen(false); setSettingsOpen((open) => !open); }}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-trinity-navy hover:bg-trinity-paper"
+                aria-label="Settings"
+                aria-expanded={settingsOpen}
+              >
+                <Settings size={16} />
+              </button>
+              {settingsOpen && (
+                <div className="absolute right-0 top-full z-30 mt-2 w-48 overflow-hidden rounded-xl border border-black/10 bg-white py-1 shadow-lg">
+                  <p className="px-3 py-1.5 text-xs font-medium text-trinity-faint">Language</p>
+                  <button type="button" onClick={() => setSpeechLang("en")} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
+                    <span className="flex-1">English</span>
+                    {speechLang === "en" && <Check size={16} className="text-trinity-blue" />}
+                  </button>
+                  <button type="button" onClick={() => setSpeechLang("hi")} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
+                    <span className="flex-1">हिन्दी</span>
+                    {speechLang === "hi" && <Check size={16} className="text-trinity-blue" />}
+                  </button>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={listening ? stopSpeech : startSpeech}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-trinity-navy text-white"
+              aria-label={listening ? "Stop microphone" : "Start microphone"}
+            >
+              {listening ? <Square size={14} /> : <Mic size={16} />}
+            </button>
           </div>
         </div>
         <input ref={imageRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden onChange={onImages} />
         <input ref={excelRef} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden onChange={onSheet} />
         <input ref={csvRef} type="file" accept=".csv,text/csv" hidden onChange={onSheet} />
-        {scanNote && <p className="mt-2 text-sm text-trinity-muted">{scanNote}</p>}
-        {sheetRows.length > 0 && (
-          <div className="mt-4 rounded-2xl bg-trinity-wash p-3">
-            <p className="text-sm font-semibold text-trinity-ink">
-              {sheetRows.length} sales in this file. {sheetRows.filter((row) => row.ready).length} can be saved now.
-            </p>
-            <div className="mt-2 max-h-48 space-y-2 overflow-auto">
-              {sheetRows.map((row, index) => (
-                <div key={`${row.imei1}-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-sm">
-                  <span>{row.name || "No name"} · {row.brand} {row.model} · {row.sale_price ? inr(row.sale_price) : "No price"}</span>
-                  {row.ready ? <span className="text-emerald-700">Ready</span> : (
-                    <button type="button" onClick={() => applyParsed(row, "record")} className="font-semibold text-trinity-blue">
-                      Fill and answer · {(row.missing || []).map((key) => missingNames[key] || key).join(", ")}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-            {sheetRows.some((row) => row.ready) && (
-              <button type="button" onClick={saveReadyRows} disabled={busy !== ""} className="mt-3 rounded-2xl bg-trinity-navy px-4 py-2 text-sm font-semibold text-white">
-                Save ready sales / तैयार सेल सेव करें
-              </button>
-            )}
-          </div>
-        )}
       </section>
       <form onSubmit={onSubmit} className="rounded-3xl bg-white p-5 shadow-card">
-        {guide && (
-          nextQuestion ? (
-            <div className="mb-4 rounded-2xl bg-trinity-wash p-3">
-              <p className="text-sm font-bold text-trinity-navy">{nextQuestion.prompt}</p>
-              <div className="mt-2 flex gap-2">
-                <input
-                  className="min-w-0 flex-1 rounded-2xl border border-black/10 px-3 py-2 outline-none"
-                  value={answer}
-                  placeholder={nextQuestion.placeholder}
-                  onChange={(event) => setAnswer(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      answerQuestion();
-                    }
-                  }}
-                />
-                <button type="button" onClick={answerQuestion} className="rounded-2xl bg-trinity-navy px-4 py-2 text-sm font-semibold text-white">Next / आगे</button>
-              </div>
-            </div>
-          ) : (
-            <p className="mb-4 rounded-2xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">All required fields are filled. Check them and save. / जरूरी फ़ील्ड भर गए। जाँच कर सेव करें।</p>
-          )
-        )}
-        <h2 className="font-bold text-trinity-navy">Check, then save / जाँचें, फिर सेव करें</h2>
-        <p className="mt-1 text-sm text-trinity-muted">Say one part, fill it, then say what is still missing. Earlier answers stay. / एक हिस्सा बोलें, भरें, फिर जो बाकी हो वह बोलें।</p>
-        {missing.length > 0 && (
-          <p className="mt-3 rounded-2xl bg-trinity-wash px-3 py-2 text-sm text-trinity-ink">
-            Still needed / अभी बाकी: {missing.join(", ")}
-          </p>
-        )}
+        <h2 className="text-lg font-bold text-trinity-navy">Check, then save</h2>
+        {missing.length > 0 && <p className="mt-1 text-sm text-trinity-muted">Still needed: {missing.join(", ")}</p>}
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {(Object.keys(fieldLabels) as Array<keyof typeof fieldLabels>).map((key) => (
             <Fragment key={key}>

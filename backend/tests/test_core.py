@@ -229,6 +229,51 @@ def test_owner_flow():
                 "sale_price": 10000,
                 "payment_type": "cash",
                 "accept_printed_imei": True,
+                "chat": [
+                    {"role": "you", "text": "Vivo Y28, IMEI as printed on the box"},
+                    {"role": "shop", "text": "I filled what I could."},
+                ],
             },
         )
         assert accepted.status_code == 200
+        printed = client.get("/api/customers", params={"q": "9811111111"}, headers=headers)
+        printed_detail = client.get(f"/api/customers/{printed.json()[0]['id']}", headers=headers)
+        assert printed_detail.json()["sales"][0]["chat"][0]["text"] == "Vivo Y28, IMEI as printed on the box"
+
+        unpaid = next(row for row in plan["installments"] if row["status"] != "paid")
+        blocked = client.post(
+            f"/api/emi/installments/{unpaid['id']}/pay",
+            headers=headers,
+            data={"amount": unpaid["amount"], "mode": "upi"},
+        )
+        assert blocked.status_code == 422
+
+        paid = client.post(
+            f"/api/emi/installments/{unpaid['id']}/pay",
+            headers=headers,
+            data={"amount": unpaid["amount"], "mode": "upi", "txn_ref": "UPI123"},
+            files={"proof": ("shot.png", b"fake-image-bytes", "image/png")},
+        )
+        assert paid.status_code == 200
+        assert paid.json()["receipt_no"].startswith("R-")
+        assert paid.json()["invoice"]["amount"] == unpaid["amount"]
+        assert paid.json()["invoice"]["proof_url"].startswith("/uploads/proofs/")
+
+        invoice = client.get(f"/api/emi/payments/{paid.json()['receipt_no']}/invoice", headers=headers)
+        assert invoice.status_code == 200
+        assert invoice.json()["receipt_no"] == paid.json()["receipt_no"]
+
+        next_unpaid = next(
+            row
+            for row in client.get("/api/emi", headers=headers).json()[0]["installments"]
+            if row["status"] != "paid" and row["number"] > 0
+        )
+        before_status = next_unpaid["status"]
+        reminded = client.post(f"/api/emi/installments/{next_unpaid['id']}/remind", headers=headers)
+        assert reminded.status_code == 200
+        assert reminded.json()["recorded_payment"] is False
+        after = client.get("/api/emi", headers=headers).json()[0]
+        still = next(row for row in after["installments"] if row["id"] == next_unpaid["id"])
+        assert still["status"] == before_status
+        assert still["paid_amount"] == next_unpaid["paid_amount"]
+        assert still["last_reminded_at"]

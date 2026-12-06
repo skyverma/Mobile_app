@@ -1,3 +1,4 @@
+import json
 from datetime import date
 
 from sqlalchemy import or_
@@ -106,6 +107,17 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
     sale_date = payload.get("sale_date") or date.today()
     payment_type = payload["payment_type"]
     price = int(payload["sale_price"])
+    chat_lines = []
+    spoken = []
+    for item in (payload.get("chat") or [])[:200]:
+        text = str(item.get("text") or "").strip()[:2000]
+        if not text:
+            continue
+        role = "you" if item.get("role") == "you" else "shop"
+        chat_lines.append({"role": role, "text": text})
+        if role == "you":
+            spoken.append(text)
+    voice_text = payload.get("voice_text", "").strip() or "\n".join(spoken)
     sale = Sale(
         customer_id=customer.id,
         sale_date=sale_date,
@@ -116,7 +128,8 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
         imei2=payload.get("imei2", "").strip(),
         sale_price=price,
         payment_type=payment_type,
-        voice_text=payload.get("voice_text", "").strip(),
+        voice_text=voice_text,
+        chat_log=json.dumps(chat_lines, ensure_ascii=False),
         notes=payload.get("notes", "").strip(),
     )
     db.add(sale)
@@ -175,12 +188,24 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
     return sale
 
 
-def record_payment(db: Session, installment: Installment, amount: int, mode: str, user_id: int) -> Payment:
+def record_payment(
+    db: Session,
+    installment: Installment,
+    amount: int,
+    mode: str,
+    user_id: int,
+    *,
+    proof_path: str,
+    txn_ref: str = "",
+    note: str = "",
+) -> Payment:
     remaining = installment.amount - installment.paid_amount
     if amount <= 0 or amount > remaining:
         raise ValueError(f"Enter an amount up to ₹{remaining}.")
     if mode not in {"cash", "upi", "card"}:
         raise ValueError("Choose cash, UPI, or card.")
+    if not proof_path:
+        raise ValueError("Upload a payment screenshot or proof photo before recording.")
     installment.paid_amount += amount
     today = date.today()
     if installment.paid_amount >= installment.amount:
@@ -196,6 +221,9 @@ def record_payment(db: Session, installment: Installment, amount: int, mode: str
         mode=mode,
         received_on=today,
         receipt_no=next_receipt(db),
+        proof_path=proof_path,
+        txn_ref=(txn_ref or "").strip()[:80],
+        note=(note or "").strip()[:500],
     )
     db.add(payment)
     audit(
@@ -204,9 +232,60 @@ def record_payment(db: Session, installment: Installment, amount: int, mode: str
         "payment_recorded",
         "installment",
         installment.id,
-        f"₹{amount} via {mode}",
+        f"₹{amount} via {mode}; proof={proof_path}; txn={payment.txn_ref or '-'}",
     )
     refresh_statuses(db)
     db.commit()
     db.refresh(payment)
     return payment
+
+
+def payment_invoice_payload(payment: Payment) -> dict:
+    sale = payment.sale
+    customer = sale.customer
+    installment = payment.installment
+    plan = sale.plan
+    received = sum(row.paid_amount for row in plan.installments) if plan else payment.amount
+    balance = (plan.total_price - received) if plan else max(sale.sale_price - received, 0)
+    return {
+        "shop_name": "DeZora Mobile",
+        "invoice_title": "Payment Receipt / Invoice",
+        "receipt_no": payment.receipt_no,
+        "received_on": payment.received_on.isoformat(),
+        "amount": payment.amount,
+        "mode": payment.mode,
+        "txn_ref": payment.txn_ref,
+        "note": payment.note,
+        "proof_path": payment.proof_path,
+        "proof_url": f"/uploads/{payment.proof_path}" if payment.proof_path else "",
+        "customer": {
+            "name": customer.name,
+            "mobile": customer.mobile,
+            "address": customer.address,
+        },
+        "sale": {
+            "id": sale.id,
+            "sale_date": sale.sale_date.isoformat(),
+            "brand": sale.brand,
+            "model": sale.model,
+            "variant_color": sale.variant_color,
+            "imei1": sale.imei1,
+            "sale_price": sale.sale_price,
+        },
+        "installment": (
+            {
+                "number": installment.number,
+                "due_date": installment.due_date.isoformat(),
+                "amount": installment.amount,
+                "paid_amount": installment.paid_amount,
+                "label": "Down payment" if installment.number == 0 else f"EMI {installment.number}",
+            }
+            if installment
+            else None
+        ),
+        "totals": {
+            "sale_price": sale.sale_price,
+            "received_till_now": received,
+            "balance": balance,
+        },
+    }

@@ -21,6 +21,7 @@ export const statusLabel: Record<string, string> = {
   overdue: "Overdue",
   partial: "Partial",
   upcoming: "Upcoming",
+  reminded: "Reminded",
   running: "Running",
   closed: "Closed",
 };
