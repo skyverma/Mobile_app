@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date
 
 from sqlalchemy import or_
@@ -36,6 +37,14 @@ def check_imei(errors: list[dict], field: str, value: str, accept_printed: bool,
         errors.append({"field": field, "message": "IMEI must be 15 digits and pass the check digit."})
 
 
+def clean_pan(value: object) -> str:
+    return "".join(ch for ch in str(value or "").upper() if ch.isalnum())[:10]
+
+
+def clean_aadhaar(value: object) -> str:
+    return "".join(ch for ch in str(value or "") if ch.isdigit())[:12]
+
+
 def validate_sale(db: Session, payload: dict) -> list[dict]:
     errors = []
     name = payload["name"].strip()
@@ -67,6 +76,12 @@ def validate_sale(db: Session, payload: dict) -> list[dict]:
         errors.append({"field": "sale_price", "message": "Enter a sale price."})
     if payment_type not in {"cash", "upi", "card", "emi"}:
         errors.append({"field": "payment_type", "message": "Choose cash, UPI, card, or EMI."})
+    pan = clean_pan(payload.get("pan"))
+    aadhaar = clean_aadhaar(payload.get("aadhaar"))
+    if pan and not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan):
+        errors.append({"field": "pan", "message": "PAN is 10 characters, like ABCDE1234F. Leave it blank if you do not have it."})
+    if aadhaar and len(aadhaar) != 12:
+        errors.append({"field": "aadhaar", "message": "Aadhaar is 12 digits. Leave it blank if you do not have it."})
     if payment_type == "emi":
         each = int(payload.get("emi_amount") or 0)
         if emi_plan(price - down, emi_count or None, each or None) is None:
@@ -94,6 +109,8 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
             name=payload["name"].strip(),
             mobile=mobile,
             address=payload.get("address", "").strip(),
+            pan=clean_pan(payload.get("pan")),
+            aadhaar=clean_aadhaar(payload.get("aadhaar")),
             reminder_consent=1 if payload.get("reminder_consent", True) else 0,
         )
         db.add(customer)
@@ -101,6 +118,10 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
     else:
         if payload.get("address"):
             customer.address = payload["address"].strip()
+        if clean_pan(payload.get("pan")):
+            customer.pan = clean_pan(payload.get("pan"))
+        if clean_aadhaar(payload.get("aadhaar")):
+            customer.aadhaar = clean_aadhaar(payload.get("aadhaar"))
         customer.reminder_consent = 1 if payload.get("reminder_consent", True) else 0
 
     sale_date = payload.get("sale_date") or date.today()

@@ -30,6 +30,8 @@ class Customer(Base):
     mobile: Mapped[str] = mapped_column(String(15), unique=True, index=True)
     alternate_mobile: Mapped[str] = mapped_column(String(15), default="")
     address: Mapped[str] = mapped_column(Text, default="")
+    pan: Mapped[str] = mapped_column(String(10), default="")
+    aadhaar: Mapped[str] = mapped_column(String(12), default="")
     id_proof_ref: Mapped[str] = mapped_column(String(80), default="")
     reminder_consent: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

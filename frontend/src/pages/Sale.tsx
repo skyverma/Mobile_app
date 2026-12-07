@@ -9,6 +9,8 @@ type Draft = {
   name: string;
   mobile: string;
   address: string;
+  pan: string;
+  aadhaar: string;
   brand: string;
   model: string;
   variant_color: string;
@@ -28,6 +30,8 @@ const emptyDraft: Draft = {
   name: "",
   mobile: "",
   address: "",
+  pan: "",
+  aadhaar: "",
   brand: "",
   model: "",
   variant_color: "",
@@ -47,6 +51,8 @@ const fieldLabels: Record<string, string> = {
   name: "Customer",
   mobile: "Mobile",
   address: "Address",
+  pan: "PAN",
+  aadhaar: "Aadhaar",
   brand: "Brand",
   model: "Model",
   variant_color: "Colour",
@@ -70,6 +76,33 @@ const EMI_GAPS: Array<{ id: EmiGapId; label: string; count: string; each: string
 
 function emiGap(id: string | undefined) {
   return EMI_GAPS.find((item) => item.id === id) ?? EMI_GAPS[0];
+}
+
+const requiredKeys = new Set(["name", "mobile", "brand", "model", "imei1", "sale_price", "emi_count", "emi_monthly"]);
+
+function fillCalculatedEmi(next: Draft, edited: "count" | "monthly" | "money"): Draft {
+  if (next.payment_type !== "emi") return next;
+  const priceN = Number(next.sale_price || 0);
+  const downN = Number(next.down_payment || 0);
+  const restN = priceN - downN;
+  if (restN <= 0) return next;
+  const countN = Number(next.emi_count || 0);
+  const monthlyN = Number(next.emi_monthly || 0);
+  const fromCount = () => {
+    if (countN < 1) return;
+    const plan = emiAmounts(restN, countN, 0);
+    if (plan?.[0]) next.emi_monthly = String(plan[0]);
+  };
+  const fromMonthly = () => {
+    if (monthlyN < 1) return;
+    const plan = emiAmounts(restN, 0, monthlyN);
+    if (plan?.length) next.emi_count = String(plan.length);
+  };
+  if (edited === "monthly") fromMonthly();
+  else if (edited === "count") fromCount();
+  else if (countN >= 1) fromCount();
+  else fromMonthly();
+  return next;
 }
 
 function emiAmounts(rest: number, months: number, monthly: number): number[] | null {
@@ -250,10 +283,18 @@ function readStoredChat(): StoredChat | null {
   }
 }
 
+function imeiDigits(value: string) {
+  return value.replace(/\D/g, "");
+}
+
 function imeiHint(value: string) {
-  const digits = value.replace(/\D/g, "");
-  if (digits.length !== 15) return "Enter all 15 digits.";
-  return "Check digit does not match.";
+  const digits = imeiDigits(value);
+  const count = `${digits.length}/15 digits`;
+  if (!digits.length) return "0/15 digits.";
+  if (digits.length < 15) return `${count}. ${15 - digits.length} still needed.`;
+  if (digits.length > 15) return `${count}. Remove ${digits.length - 15}.`;
+  if (!luhn(digits)) return `${count}. Check digit does not match.`;
+  return `${count}.`;
 }
 
 export function SalePage() {
@@ -281,6 +322,7 @@ export function SalePage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const turnId = useRef(savedChat?.nextId ?? 1);
   const photoId = useRef(1);
+  const sending = useRef(false);
   const chatEnd = useRef<HTMLDivElement | null>(null);
   const recognition = useRef<SpeechRecognition | null>(null);
   const keepListening = useRef(false);
@@ -315,15 +357,21 @@ export function SalePage() {
   const onEmi = draft.payment_type === "emi";
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
-    setDraft((current) => ({ ...current, [key]: value }));
+    setDraft((current) => {
+      const next = { ...current, [key]: value };
+      if (key === "emi_monthly") return fillCalculatedEmi(next, "monthly");
+      if (key === "emi_count") return fillCalculatedEmi(next, "count");
+      if (key === "sale_price" || key === "down_payment" || key === "payment_type") return fillCalculatedEmi(next, "money");
+      return next;
+    });
     if (key === "imei1" || key === "imei2") setAcceptPrinted(false);
   }
 
   function chooseSale(kind: "full" | "emi") {
-    setDraft((current) => ({
+    setDraft((current) => fillCalculatedEmi({
       ...current,
       payment_type: kind === "emi" ? "emi" : current.payment_type === "emi" ? "cash" : current.payment_type,
-    }));
+    }, "money"));
   }
 
   const imeiNeedsAcceptance = [draft.imei1, draft.imei2].some((value) => /^\d{15}$/.test(value) && !luhn(value));
@@ -375,6 +423,11 @@ export function SalePage() {
       changed.push("payment_type");
     }
     if (next.imei2 && next.imei2 === next.imei1) next.imei2 = "";
+    const beforeMonthly = next.emi_monthly;
+    const beforeCount = next.emi_count;
+    fillCalculatedEmi(next, parsed.emi_count ? "count" : "money");
+    if (next.emi_monthly && next.emi_monthly !== beforeMonthly) changed.push("emi_monthly");
+    if (next.emi_count && next.emi_count !== beforeCount && !changed.includes("emi_count")) changed.push("emi_count");
     setDraft(next);
     setHeard(changed);
     setGuide(true);
@@ -409,7 +462,7 @@ export function SalePage() {
 
   useEffect(() => {
     chatEnd.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [turns, nextQuestion, listening, sheetRows.length, pendingPhotos.length]);
+  }, [turns, nextQuestion, listening, sheetRows.length, pendingPhotos.length, busy]);
 
   useEffect(() => {
     const box = composerRef.current;
@@ -538,7 +591,8 @@ export function SalePage() {
   }
 
   async function fillFromSpeech() {
-    if (listening || keepListening.current || recognition.current) await stopSpeech();
+    if (sending.current) return;
+    if (listening || keepListening.current) await stopSpeech();
     const said = (spoken.current || transcript).trim();
     const photos = pendingPhotosRef.current;
     if (!said && !photos.length) {
@@ -546,13 +600,20 @@ export function SalePage() {
       return;
     }
     const waiting = nextQuestion?.key ?? "";
+    const files = photos.map((photo) => photo.file);
+    const caption = said || (files.length === 1 ? "Photo" : `${files.length} photos`);
+    say("you", caption, photos.map((photo) => photo.url));
+    pendingPhotosRef.current = [];
+    setPendingPhotos([]);
+    clearComposer();
+    sending.current = true;
     setBusy("extract");
     setError("");
     try {
       let parsed: ParsedSale;
-      if (photos.length) {
+      if (files.length) {
         const body = new FormData();
-        photos.forEach((photo) => body.append("files", photo.file));
+        files.forEach((file) => body.append("files", file));
         body.append("language", speechLang);
         body.append("model", aiModel);
         body.append("current", JSON.stringify(draft));
@@ -566,13 +627,8 @@ export function SalePage() {
           token,
         );
       }
-      const caption = said || (photos.length === 1 ? "Photo" : `${photos.length} photos`);
-      say("you", caption, photos.map((photo) => photo.url));
-      pendingPhotosRef.current = [];
-      setPendingPhotos([]);
       const talksPayment = /emi|किस्त|advance|एडवांस|cash|नकद|upi|card|अग्रिम/i.test(said);
       const { changed, ready } = applyParsed(parsed, "partial", talksPayment);
-      clearComposer();
       if (!changed.length) {
         const note = speechLang === "hi" ? "इस बात में कोई नया फ़ील्ड नहीं मिला। दोबारा बोलें।" : "Nothing new was found in that sentence. Say the missing part again.";
         setError(note);
@@ -590,6 +646,7 @@ export function SalePage() {
       setError(note);
       say("shop", note);
     } finally {
+      sending.current = false;
       setBusy("");
     }
   }
@@ -737,6 +794,8 @@ export function SalePage() {
     if (!luhn(draft.imei1) && !printedOk(draft.imei1)) problems.imei1 = imeiHint(draft.imei1);
     if (draft.imei2 && !luhn(draft.imei2) && !printedOk(draft.imei2)) problems.imei2 = imeiHint(draft.imei2);
     if (price <= 0) problems.sale_price = "Enter the price.";
+    if (draft.pan.trim() && !/^[A-Z]{5}\d{4}[A-Z]$/.test(draft.pan.trim().toUpperCase())) problems.pan = "PAN is 10 characters, like ABCDE1234F. Leave it blank if you do not have it.";
+    if (draft.aadhaar.trim() && !/^\d{12}$/.test(draft.aadhaar)) problems.aadhaar = "Aadhaar is 12 digits. Leave it blank if you do not have it.";
     if (draft.payment_type === "emi" && !amounts) {
       problems.emi_count = emiSentence(rest, null, price, count, draft.emi_frequency);
     }
@@ -783,7 +842,7 @@ export function SalePage() {
   }
 
   function formHasEntries() {
-    const filled = [draft.name, draft.mobile, draft.address, draft.brand, draft.model, draft.variant_color, draft.imei1, draft.imei2, draft.sale_price, draft.down_payment, draft.emi_count, draft.emi_monthly, draft.notes].some((value) => value.trim());
+    const filled = [draft.name, draft.mobile, draft.address, draft.pan, draft.aadhaar, draft.brand, draft.model, draft.variant_color, draft.imei1, draft.imei2, draft.sale_price, draft.down_payment, draft.emi_count, draft.emi_monthly, draft.notes].some((value) => value.trim());
     return filled || turns.length > 1 || transcript.trim().length > 0;
   }
 
@@ -795,6 +854,22 @@ export function SalePage() {
     setAcceptPrinted(false);
     setImeiHelpOpen(false);
     setScanNote("");
+  }
+
+  function clearChat() {
+    if ((turns.length > 1 || pendingPhotosRef.current.length > 0) && !window.confirm("Clear this chat? The form stays filled.")) return;
+    void stopSpeech();
+    setError("");
+    setScanNote("");
+    setSheetRows([]);
+    setSectionsOpen(false);
+    setSettingsOpen(false);
+    clearComposer();
+    pendingPhotosRef.current.forEach((photo) => URL.revokeObjectURL(photo.url));
+    pendingPhotosRef.current = [];
+    setPendingPhotos([]);
+    turnId.current = 1;
+    setTurns([{ ...welcomeTurn }]);
   }
 
   function resetForm() {
@@ -832,9 +907,15 @@ export function SalePage() {
         <h1 className="text-3xl font-bold text-trinity-navy">New sale</h1>
       </div>
       <section className="relative z-10 overflow-visible rounded-3xl bg-white shadow-card">
-        <div className="border-b border-black/5 px-4 py-3">
-          <p className="font-bold text-trinity-navy">Sale chat</p>
-          <p className="text-xs text-trinity-muted">{speechLang === "en" ? "English" : "हिन्दी"} · {AI_MODELS.find((item) => item.id === aiModel)?.label}{listening ? " · listening" : ""}</p>
+        <div className="flex items-start justify-between gap-3 border-b border-black/5 px-4 py-3">
+          <div>
+            <p className="font-bold text-trinity-navy">Sale chat</p>
+            <p className="text-xs text-trinity-muted">{speechLang === "en" ? "English" : "हिन्दी"} · {AI_MODELS.find((item) => item.id === aiModel)?.label}{listening ? " · listening" : ""}</p>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <button type="button" onClick={clearChat} className="rounded-full border border-black/10 px-3 py-1.5 text-xs font-semibold text-trinity-ink">Clear chat</button>
+            <button type="button" onClick={addNew} className="rounded-full bg-trinity-navy px-3 py-1.5 text-xs font-semibold text-white">New chat</button>
+          </div>
         </div>
         <div className="max-h-96 space-y-3 overflow-auto bg-[#f7f8fa] px-4 py-4">
           {turns.map((turn) => (
@@ -881,6 +962,11 @@ export function SalePage() {
               <button type="button" onClick={stopSpeech} className="ml-2 inline-flex items-center gap-1 rounded-full bg-trinity-navy px-3 py-1 text-xs font-semibold text-white">
                 <Square size={12} /> Stop
               </button>
+            </div>
+          )}
+          {busy === "extract" && (
+            <div className="flex justify-start">
+              <p className="rounded-2xl bg-white px-3 py-2 text-sm text-trinity-muted shadow-card">{speechLang === "hi" ? "पढ़ रहा हूँ…" : "Reading…"}</p>
             </div>
           )}
           {scanNote && <p className="text-sm text-trinity-muted">{scanNote}</p>}
@@ -1032,51 +1118,71 @@ export function SalePage() {
           </div>
         </div>
         {missing.length > 0 && <p className="mt-1 text-sm text-trinity-muted">Still needed: {missing.join(", ")}</p>}
-        <div className="mt-4 grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => chooseSale("full")}
-            className={`rounded-2xl border px-3 py-3 text-sm font-bold ${onEmi ? "border-black/10 text-trinity-ink" : "border-trinity-navy bg-trinity-navy text-white"}`}
-          >
-            Full payment
-          </button>
-          <button
-            type="button"
-            onClick={() => chooseSale("emi")}
-            className={`rounded-2xl border px-3 py-3 text-sm font-bold ${onEmi ? "border-trinity-navy bg-trinity-navy text-white" : "border-black/10 text-trinity-ink"}`}
-          >
-            On EMI
-          </button>
-        </div>
-        {onEmi && (
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {EMI_GAPS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => update("emi_frequency", item.id)}
-                className={`rounded-2xl border px-3 py-2 text-sm font-semibold ${emiGap(draft.emi_frequency).id === item.id ? "border-trinity-navy bg-trinity-navy text-white" : "border-black/10 text-trinity-ink"}`}
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label className="text-sm font-semibold text-trinity-ink">
+            <span>Payment</span>
+            <select
+              className="mt-1 w-full rounded-2xl border border-black/10 px-3 py-3"
+              value={onEmi ? "emi" : "full"}
+              onChange={(event) => chooseSale(event.target.value === "emi" ? "emi" : "full")}
+            >
+              <option value="full">Full payment</option>
+              <option value="emi">On EMI</option>
+            </select>
+          </label>
+          {onEmi ? (
+            <label className="text-sm font-semibold text-trinity-ink">
+              <span>EMI type</span>
+              <select
+                className="mt-1 w-full rounded-2xl border border-black/10 px-3 py-3"
+                value={emiGap(draft.emi_frequency).id}
+                onChange={(event) => update("emi_frequency", event.target.value as EmiGapId)}
               >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        )}
+                {EMI_GAPS.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <label className="text-sm font-semibold text-trinity-ink">
+              <span>Paid by</span>
+              <select className="mt-1 w-full rounded-2xl border border-black/10 px-3 py-3" value={draft.payment_type} onChange={(event) => update("payment_type", event.target.value as Draft["payment_type"])}>
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="card">Card</option>
+              </select>
+            </label>
+          )}
+        </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {([
-            "brand", "model", "variant_color", "imei1", "imei2", "sale_price", "name", "mobile",
+            "brand", "model", "variant_color", "imei1", "imei2", "sale_price", "name", "mobile", "pan", "aadhaar",
             ...(onEmi ? ["address", "down_payment", "emi_count", "emi_monthly"] : ["notes"]),
           ] as Array<keyof typeof fieldLabels>).map((key) => (
             <Fragment key={key}>
             <label className="text-sm font-semibold text-trinity-ink">
-              <span>{key === "emi_count" ? emiGap(draft.emi_frequency).count : key === "emi_monthly" ? emiGap(draft.emi_frequency).each : fieldLabels[key]}</span>
+              <span>
+                {key === "emi_count" ? emiGap(draft.emi_frequency).count : key === "emi_monthly" ? emiGap(draft.emi_frequency).each : fieldLabels[key]}
+                {requiredKeys.has(key) && (key !== "emi_count" && key !== "emi_monthly" || onEmi) && <span className="text-red-600"> *</span>}
+              </span>
               <input
                 ref={key === "imei1" ? imeiRef : undefined}
                 className={inputClass(key)}
                 value={String(draft[key as keyof Draft] ?? "")}
-                onChange={(event) => update(key as keyof Draft, event.target.value)}
+                onChange={(event) => {
+                  if (key === "pan") update("pan", event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10));
+                  else if (key === "aadhaar") update("aadhaar", event.target.value.replace(/\D/g, "").slice(0, 12));
+                  else update(key as keyof Draft, event.target.value);
+                }}
               />
-              {fieldErrors[key] && <span className="mt-1 block text-xs font-medium text-red-600">{fieldErrors[key]}</span>}
+              {(key === "imei1" || key === "imei2") && (
+                <span className={`mt-1 block text-xs font-medium ${imeiDigits(String(draft[key] ?? "")).length === 15 && luhn(imeiDigits(String(draft[key] ?? ""))) ? "text-emerald-700" : imeiDigits(String(draft[key] ?? "")).length ? "text-red-600" : "text-trinity-faint"}`}>
+                  {key === "imei2" && !draft.imei2 ? "Optional. 0/15 digits." : imeiHint(String(draft[key] ?? ""))}
+                </span>
+              )}
+              {key === "pan" && !fieldErrors.pan && <span className="mt-1 block text-xs font-medium text-trinity-faint">Optional. {draft.pan.length}/10, like ABCDE1234F.</span>}
+              {key === "aadhaar" && !fieldErrors.aadhaar && <span className="mt-1 block text-xs font-medium text-trinity-faint">Optional. {draft.aadhaar.length}/12 digits.</span>}
+              {fieldErrors[key] && key !== "imei1" && key !== "imei2" && <span className="mt-1 block text-xs font-medium text-red-600">{fieldErrors[key]}</span>}
             </label>
             {key === "imei2" && imeiNeedsAcceptance && (
               <div className="sm:col-span-2 rounded-2xl bg-trinity-wash px-3 py-2">
@@ -1110,19 +1216,10 @@ export function SalePage() {
             )}
             </Fragment>
           ))}
-          {onEmi ? (
+          {onEmi && (
             <label className="text-sm font-semibold text-trinity-ink sm:col-span-2">
               <span>{fieldLabels.notes}</span>
               <input className={inputClass("notes")} value={draft.notes} onChange={(event) => update("notes", event.target.value)} />
-            </label>
-          ) : (
-            <label className="text-sm font-semibold text-trinity-ink">
-              <span>Paid by</span>
-              <select className="mt-1 w-full rounded-2xl border border-black/10 px-3 py-3" value={draft.payment_type} onChange={(event) => update("payment_type", event.target.value as Draft["payment_type"])}>
-                <option value="cash">Cash</option>
-                <option value="upi">UPI</option>
-                <option value="card">Card</option>
-              </select>
             </label>
           )}
         </div>

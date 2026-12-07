@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.core.db import Base, SessionLocal, engine
-from app.core.migrate import ensure_emi_frequency_column, ensure_payment_proof_columns, ensure_sale_chat_column
+from app.core.migrate import ensure_customer_id_columns, ensure_emi_frequency_column, ensure_payment_proof_columns, ensure_sale_chat_column
 from app.routers import auth, customers, dashboard, emi, reports, sales
 from app.services.reminders import refresh_statuses
 from app.services.seed import seed
@@ -37,6 +37,7 @@ async def lifespan(_app: FastAPI):
     ensure_payment_proof_columns(engine)
     ensure_sale_chat_column(engine)
     ensure_emi_frequency_column(engine)
+    ensure_customer_id_columns(engine)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     (UPLOAD_DIR / "proofs").mkdir(parents=True, exist_ok=True)
     db = SessionLocal()

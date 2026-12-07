@@ -32,6 +32,8 @@ class SaleIn(BaseModel):
     name: str
     mobile: str
     address: str = ""
+    pan: str = ""
+    aadhaar: str = ""
     brand: str
     model: str
     variant_color: str = ""

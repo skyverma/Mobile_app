@@ -339,3 +339,39 @@ def test_owner_flow():
         assert still["status"] == before_status
         assert still["paid_amount"] == next_unpaid["paid_amount"]
         assert still["last_reminded_at"]
+
+
+def test_customer_sheet_and_delete_warning_path():
+    with TestClient(app) as client:
+        login = client.post("/api/auth/login", json={"username": "owner", "password": "dezora123"})
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        created = client.post(
+            "/api/sales",
+            headers=headers,
+            json={
+                "name": "Delete Me",
+                "mobile": "9000000001",
+                "address": "Test lane",
+                "brand": "Nokia",
+                "model": "3310",
+                "imei1": "490154203237518",
+                "sale_price": 10000,
+                "down_payment": 2000,
+                "emi_count": 4,
+                "emi_amount": 2000,
+                "payment_type": "emi",
+            },
+        )
+        assert created.status_code == 200
+        found = client.get("/api/customers", params={"q": "9000000001"}, headers=headers).json()[0]
+        assert found["phones"] == 1
+        assert found["balance"] == 8000
+        customer_id = found["id"]
+        sheet = client.get(f"/api/customers/{customer_id}/excel", headers=headers)
+        assert sheet.status_code == 200
+        assert sheet.content[:2] == b"PK"
+        removed = client.delete(f"/api/customers/{customer_id}", headers=headers)
+        assert removed.status_code == 200
+        assert client.get(f"/api/customers/{customer_id}", headers=headers).status_code == 404
+        assert client.get("/api/customers", params={"q": "9000000001"}, headers=headers).json() == []
+        assert all(plan["sale"]["mobile"] != "9000000001" for plan in client.get("/api/emi", headers=headers).json())

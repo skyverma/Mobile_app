@@ -34,6 +34,23 @@ def ensure_emi_frequency_column(engine: Engine) -> None:
         conn.execute(text("ALTER TABLE emi_plans ADD COLUMN frequency VARCHAR(20) DEFAULT 'monthly'"))
 
 
+def ensure_customer_id_columns(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "customers" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("customers")}
+    alters = []
+    if "pan" not in existing:
+        alters.append("ALTER TABLE customers ADD COLUMN pan VARCHAR(10) DEFAULT ''")
+    if "aadhaar" not in existing:
+        alters.append("ALTER TABLE customers ADD COLUMN aadhaar VARCHAR(12) DEFAULT ''")
+    if not alters:
+        return
+    with engine.begin() as conn:
+        for statement in alters:
+            conn.execute(text(statement))
+
+
 def ensure_sale_chat_column(engine: Engine) -> None:
     inspector = inspect(engine)
     if "sales" not in inspector.get_table_names():
