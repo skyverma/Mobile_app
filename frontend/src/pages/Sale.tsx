@@ -782,6 +782,44 @@ export function SalePage() {
     }
   }
 
+  function formHasEntries() {
+    const filled = [draft.name, draft.mobile, draft.address, draft.brand, draft.model, draft.variant_color, draft.imei1, draft.imei2, draft.sale_price, draft.down_payment, draft.emi_count, draft.emi_monthly, draft.notes].some((value) => value.trim());
+    return filled || turns.length > 1 || transcript.trim().length > 0;
+  }
+
+  function clearFields() {
+    setDraft({ ...emptyDraft });
+    setHeard([]);
+    setFieldErrors({});
+    setError("");
+    setAcceptPrinted(false);
+    setImeiHelpOpen(false);
+    setScanNote("");
+  }
+
+  function resetForm() {
+    if (formHasEntries() && !window.confirm("Clear these fields and fill them again? The chat stays.")) return;
+    clearFields();
+  }
+
+  function addNew() {
+    if (formHasEntries() && !window.confirm("Open a blank sale? This form and its chat will be cleared.")) return;
+    void stopSpeech();
+    clearFields();
+    setGuide(false);
+    setTranscript("");
+    heardBase.current = "";
+    spoken.current = "";
+    setSheetRows([]);
+    setSectionsOpen(false);
+    setSettingsOpen(false);
+    pendingPhotosRef.current.forEach((photo) => URL.revokeObjectURL(photo.url));
+    pendingPhotosRef.current = [];
+    setPendingPhotos([]);
+    turnId.current = 1;
+    setTurns([{ ...welcomeTurn }]);
+  }
+
   function inputClass(key: string) {
     const blue = heard.includes(key) ? "border-trinity-blue bg-[#f3f8fd]" : "border-black/10";
     return `mt-1 w-full rounded-2xl border px-3 py-3 outline-none ${blue}`;
@@ -982,7 +1020,17 @@ export function SalePage() {
         <input ref={csvRef} type="file" accept=".csv,text/csv" hidden onChange={onSheet} />
       </section>
       <form onSubmit={onSubmit} className="rounded-3xl bg-white p-5 shadow-card">
-        <h2 className="text-lg font-bold text-trinity-navy">Check, then save</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-trinity-navy">Check, then save</h2>
+          <div className="flex gap-2">
+            <button type="button" onClick={resetForm} className="rounded-full border border-black/10 px-4 py-2 text-sm font-semibold text-trinity-ink">
+              Reset
+            </button>
+            <button type="button" onClick={addNew} className="rounded-full bg-trinity-navy px-4 py-2 text-sm font-semibold text-white">
+              Add new
+            </button>
+          </div>
+        </div>
         {missing.length > 0 && <p className="mt-1 text-sm text-trinity-muted">Still needed: {missing.join(", ")}</p>}
         <div className="mt-4 grid grid-cols-2 gap-2">
           <button
