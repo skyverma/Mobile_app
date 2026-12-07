@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import re
@@ -178,61 +179,61 @@ def _read_json(content: str) -> dict:
     return parsed
 
 
-def _user_prompt(text: str, language: str, current: dict | None = None) -> str:
+FOCUS_FIELDS = {"name", "mobile", "brand", "model", "imei1", "sale_price"}
+FOCUS_LABELS = {
+    "name": "customer name",
+    "mobile": "10-digit mobile number",
+    "brand": "phone brand",
+    "model": "phone model",
+    "imei1": "15-digit IMEI",
+    "sale_price": "sale price in rupees",
+}
+
+
+def _user_prompt(text: str, language: str, current: dict | None = None, focus: str | None = None) -> str:
     language_name = "Hindi" if language == "hi" else "English"
     already = ""
     if current:
         kept = {key: value for key, value in current.items() if value not in ("", 0, None, False)}
         if kept:
             already = f"Already on the form, change only if this sentence corrects it:\n{json.dumps(kept, ensure_ascii=False)}\n"
-    return f"Language: {language_name}\n{already}New sentence:\n{text}"
+    waiting = ""
+    if focus in FOCUS_LABELS:
+        waiting = (
+            f"The form is waiting for the {FOCUS_LABELS[focus]}. "
+            "If this sentence is only that answer, put it in that field. "
+            "If it also mentions other fields, fill those as well.\n"
+        )
+    return f"Language: {language_name}\n{already}{waiting}New sentence:\n{text}"
 
 
-def ask_bedrock(text: str, language: str, current: dict | None = None) -> dict:
-    client = _bedrock_client()
-    response = client.converse(
-        modelId=settings.aws_bedrock_model_id,
-        system=[{"text": SYSTEM}],
-        messages=[{"role": "user", "content": [{"text": _user_prompt(text, language, current)}]}],
-        inferenceConfig={"maxTokens": 700, "temperature": 0},
-    )
-    content = response["output"]["message"]["content"][0]["text"]
-    return normalize_ai(_read_json(content))
-
-
-def ask_openai(text: str, language: str, current: dict | None = None) -> dict:
+def _chat(messages: list[dict], timeout: float) -> str:
+    if not settings.openai_api_key.strip():
+        raise RuntimeError("AI needs the Hostinger key in backend/.env.")
     response = httpx.post(
         f"{settings.openai_base_url.rstrip('/')}/chat/completions",
         headers={"Authorization": f"Bearer {settings.openai_api_key.strip()}"},
         json={
             "model": settings.openai_model,
             "temperature": 0,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": _user_prompt(text, language, current)},
-            ],
+            "max_tokens": 700,
+            "messages": messages,
         },
-        timeout=25,
+        timeout=timeout,
     )
     response.raise_for_status()
-    content = response.json()["choices"][0]["message"]["content"]
+    return response.json()["choices"][0]["message"]["content"]
+
+
+def ask_openai(text: str, language: str, current: dict | None = None, focus: str | None = None) -> dict:
+    content = _chat(
+        [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": _user_prompt(text, language, current, focus)},
+        ],
+        timeout=25,
+    )
     return normalize_ai(_read_json(content))
-
-
-def _bedrock_client():
-    import boto3
-
-    if not settings.aws_bedrock_access_key_id.strip() or not settings.aws_bedrock_secret_access_key.strip():
-        raise RuntimeError("Photo reading needs the Bedrock keys.")
-    client_args = {
-        "region_name": settings.aws_bedrock_region or "ap-south-1",
-        "aws_access_key_id": settings.aws_bedrock_access_key_id.strip(),
-        "aws_secret_access_key": settings.aws_bedrock_secret_access_key.strip(),
-    }
-    if settings.aws_bedrock_session_token.strip():
-        client_args["aws_session_token"] = settings.aws_bedrock_session_token.strip()
-    return boto3.client("bedrock-runtime", **client_args)
 
 
 def fill_from_images(images: list[tuple[str, bytes]], language: str = "hi", current: dict | None = None) -> dict:
@@ -242,28 +243,94 @@ def fill_from_images(images: list[tuple[str, bytes]], language: str = "hi", curr
         kept = {key: value for key, value in current.items() if value not in ("", 0, None, False)}
         if kept:
             already = f"Already on the form, change only if a photo shows a correction:\n{json.dumps(kept, ensure_ascii=False)}\n"
-    blocks: list[dict] = [{"image": {"format": fmt, "source": {"bytes": data}}} for fmt, data in images]
-    blocks.append({"text": f"Language: {language_name}\n{already}Read the photos and fill the sale form."})
-    client = _bedrock_client()
-    response = client.converse(
-        modelId=settings.aws_bedrock_model_id,
-        system=[{"text": IMAGE_SYSTEM}],
-        messages=[{"role": "user", "content": blocks}],
-        inferenceConfig={"maxTokens": 700, "temperature": 0},
+    parts: list[dict] = [{"type": "text", "text": f"Language: {language_name}\n{already}Read the photos and fill the sale form."}]
+    for fmt, data in images:
+        mime = "image/jpeg" if fmt == "jpeg" else f"image/{fmt}"
+        encoded = base64.b64encode(data).decode("ascii")
+        parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
+    content = _chat(
+        [
+            {"role": "system", "content": IMAGE_SYSTEM},
+            {"role": "user", "content": parts},
+        ],
+        timeout=45,
     )
-    content = response["output"]["message"]["content"][0]["text"]
     fields = with_imei_status(normalize_ai(_read_json(content)))
     fields["source"] = "image"
     fields["warnings"] = []
     return fields
 
 
-def ask_model(text: str, language: str, current: dict | None = None) -> dict | None:
-    if settings.aws_bedrock_access_key_id.strip() and settings.aws_bedrock_secret_access_key.strip():
-        return ask_bedrock(text, language, current)
+def ask_model(text: str, language: str, current: dict | None = None, focus: str | None = None) -> dict | None:
     if settings.openai_api_key.strip():
-        return ask_openai(text, language, current)
+        return ask_openai(text, language, current, focus)
     return None
+
+
+def _filled(value: object) -> bool:
+    return value not in ("", 0, None)
+
+
+def _direct_answer(text: str, focus: str) -> str | int | None:
+    raw = " ".join(text.strip().split())
+    if not raw:
+        return None
+    if focus == "mobile":
+        return mobile_from(raw) or None
+    if focus == "imei1":
+        return imei_from(raw) or None
+    if focus == "sale_price":
+        guessed = extract_sale_fields(raw).get("sale_price")
+        if isinstance(guessed, int) and guessed > 0:
+            return guessed
+        digits = _digits(raw)
+        return int(digits) if digits else None
+    if focus == "name":
+        if re.search(r"\d", raw):
+            return None
+        words = raw.split()
+        if not words or len(words) > 5:
+            return None
+        if re.search(r"\b(sold|becha|bechi|बेचा|बेची)\b", raw, flags=re.IGNORECASE):
+            return None
+        return " ".join(part.capitalize() if part.isascii() else part for part in words)
+    if focus in {"brand", "model"}:
+        if len(raw) > 40 or re.search(r"\d{10,}", raw):
+            return None
+        if re.search(r"\b(ko|to|sold|becha|bechi|बेचा|को)\b", raw, flags=re.IGNORECASE):
+            return None
+        return raw
+    return None
+
+
+def apply_focus(text: str, fields: dict, focus: str | None) -> dict:
+    """Put a short follow-up answer into the field the form is waiting for."""
+    if focus not in FOCUS_FIELDS or _filled(fields.get(focus)):
+        return fields
+    value = _direct_answer(text, focus)
+    if not _filled(value):
+        return fields
+    if focus in {"name", "brand", "model"}:
+        others = [
+            key for key in ("name", "mobile", "brand", "model", "imei1", "sale_price", "variant_color", "address")
+            if key != focus and _filled(fields.get(key))
+        ]
+        if others:
+            return fields
+    fields[focus] = value
+    warnings = []
+    if not fields.get("name"):
+        warnings.append("Customer name was not found. Type it before saving.")
+    if not fields.get("mobile"):
+        warnings.append("Mobile number was not found.")
+    if not fields.get("brand") or not fields.get("model"):
+        warnings.append("Phone model was not found.")
+    if not fields.get("imei1"):
+        warnings.append("IMEI was not found.")
+    if not fields.get("sale_price"):
+        warnings.append("Price was not found.")
+    fields["warnings"] = warnings
+    return fields
 
 
 def with_imei_status(fields: dict) -> dict:
@@ -274,19 +341,20 @@ def with_imei_status(fields: dict) -> dict:
     return fields
 
 
-def fill_sale_fields(text: str, language: str = "hi", current: dict | None = None) -> dict:
+def fill_sale_fields(text: str, language: str = "hi", current: dict | None = None, focus: str | None = None) -> dict:
+    waiting = focus if focus in FOCUS_FIELDS else None
     rules = extract_sale_fields(text)
     try:
-        ai = ask_model(text, language, current)
+        ai = ask_model(text, language, current, waiting)
     except Exception as exc:
         logger.warning("AI form fill failed: %s", exc)
         rules["source"] = "rules"
         rules["warnings"] = ["AI could not read this sentence. Check every blue field."] + rules["warnings"]
-        return with_imei_status(rules)
+        return with_imei_status(apply_focus(text, rules, waiting))
     if ai is None:
         rules["source"] = "rules"
         rules["warnings"] = [
-            "AI fill is off until the Bedrock keys are saved in backend/.env. This is only a best guess."
+            "AI fill is off until the Hostinger key is saved in backend/.env. This is only a best guess."
         ] + rules["warnings"]
-        return with_imei_status(rules)
-    return with_imei_status(merge_fields(rules, ai))
+        return with_imei_status(apply_focus(text, rules, waiting))
+    return with_imei_status(apply_focus(text, merge_fields(rules, ai), waiting))

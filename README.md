@@ -33,6 +33,6 @@ The sample sale is Rohit Kumar, Samsung A35, ₹50,000 with ₹5,000 down and 9 
 - `frontend` is the React app (desktop and phone, installable as a PWA in a production build).
 - `backend` is the FastAPI API. SQLite is the default. Set `DATABASE_URL` to a Postgres URL when you move off the laptop.
 
-On New sale, choose हिन्दी or English, speak, then press Fill the form. The form is read by the same AWS Bedrock model as School ERP. The shop app reads those Bedrock keys from the School ERP `.env` and does not keep a second copy. WhatsApp reminders open a ready `wa.me` message. A job at 9:00 Asia/Kolkata marks due-soon and overdue installments.
+On New sale, choose हिन्दी or English, speak, then press Fill the form. The form and the photos are read by Hostinger AI Router (`https://router.hostinger.com/v1`, model `claude-haiku-4.5`). Put your own key in `backend/.env` as `OPENAI_API_KEY`. Other people using the shop do not need that key; the server holds it. WhatsApp reminders open a ready `wa.me` message. A job at 9:00 Asia/Kolkata marks due-soon and overdue installments.
 
 Change the shop name and password in `backend/.env` (copy from `.env.example`).

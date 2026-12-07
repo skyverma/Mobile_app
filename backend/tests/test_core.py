@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services.emi_schedule import imei_is_valid
-from app.services.ai_extract import fill_sale_fields, merge_fields, normalize_ai
+from app.services.ai_extract import apply_focus, fill_sale_fields, merge_fields, normalize_ai
 from app.services.sheet_import import image_format, parse_csv, parse_xlsx
 from app.services.voice_extract import extract_sale_fields
 
@@ -94,18 +94,36 @@ def test_ai_fields_override_a_partial_guess():
     assert imei_check("12345") == "length"
     from app.core.config import settings
 
-    saved_key = settings.aws_bedrock_access_key_id
-    saved_secret = settings.aws_bedrock_secret_access_key
     saved_openai = settings.openai_api_key
-    settings.aws_bedrock_access_key_id = ""
-    settings.aws_bedrock_secret_access_key = ""
     settings.openai_api_key = ""
     try:
         assert fill_sale_fields("hello", "en")["source"] == "rules"
     finally:
-        settings.aws_bedrock_access_key_id = saved_key
-        settings.aws_bedrock_secret_access_key = saved_secret
         settings.openai_api_key = saved_openai
+
+
+def test_follow_up_answer_fills_the_waiting_field():
+    named = apply_focus("Rohit Kumar", extract_sale_fields("Rohit Kumar"), "name")
+    assert named["name"] == "Rohit Kumar"
+    model = apply_focus("A35", extract_sale_fields("A35"), "model")
+    assert model["model"] == "A35"
+    mobile = apply_focus("98765 43210", extract_sale_fields("98765 43210"), "mobile")
+    assert mobile["mobile"] == "9876543210"
+    sale = apply_focus("Samsung A35", extract_sale_fields("Samsung A35"), "name")
+    assert sale["name"] == ""
+    assert sale["brand"] == "Samsung"
+    assert sale["model"] == "A35"
+
+    from app.core.config import settings
+
+    saved_openai = settings.openai_api_key
+    settings.openai_api_key = ""
+    try:
+        parsed = fill_sale_fields("Rohit Kumar", "en", focus="name")
+    finally:
+        settings.openai_api_key = saved_openai
+    assert parsed["name"] == "Rohit Kumar"
+    assert parsed["source"] == "rules"
 
 
 def test_sheet_import_reads_csv_and_excel():
