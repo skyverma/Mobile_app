@@ -7,9 +7,18 @@ import httpx
 
 from app.core.config import settings
 from app.services.emi_schedule import imei_check
-from app.services.voice_extract import extract_sale_fields
+from app.services.voice_extract import clip_address, extract_sale_fields
 
 logger = logging.getLogger(__name__)
+
+HOSTINGER_MODELS = (
+    {"id": "claude-haiku-4.5", "label": "Claude Haiku 4.5"},
+    {"id": "claude-sonnet-5", "label": "Claude Sonnet 5"},
+    {"id": "claude-sonnet-4.6", "label": "Claude Sonnet 4.6"},
+    {"id": "deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash"},
+    {"id": "gpt-5.2", "label": "GPT-5.2"},
+)
+HOSTINGER_MODEL_IDS = {item["id"] for item in HOSTINGER_MODELS}
 
 SYSTEM = """You fill a mobile-phone shop sale form from one sentence.
 The sentence may be English, Hindi in Devanagari, or Hinglish.
@@ -28,7 +37,9 @@ Rules:
 - payment_type is cash, upi, card, or emi. Use emi when an EMI count or the word EMI/किस्त is present.
 - brand and model are separate. Samsung A35 means brand Samsung and model A35. Use the English brand name.
 - variant_color is the colour, in English, or empty.
-- address only if spoken, otherwise empty.
+- address is only the place, such as a city or area. Stop before the next fact: brand, model, colour, price, EMI, or mobile. "address is mumbai and brand is iphone" means address Mumbai, not the rest of the sentence.
+- A messy sentence still has separate fields. "customer is Venu", "custome is Venu", "brand is iphone 17 pro", "black color", "given at 1 lakh", and "12 months emi" are name, brand, model, colour, price, and EMI count.
+- "1 lach", "1 lac", and "1 lakh" are 100000. A remainder ("50 lakh remain") is not the sale price when a price was already spoken.
 - notes only for a leftover detail, otherwise empty.
 - Do not invent a name, mobile, IMEI, or price that was not said.
 - The owner may speak in several short turns. This sentence may contain only the missing part. Leave every field empty if it was not said in THIS sentence. Do not repeat older guesses.
@@ -52,6 +63,7 @@ Rules:
 - brand and model are separate. Use the English brand name. variant_color is the colour in English, or empty.
 - Money is an integer in rupees. down_payment and emi_count are 0 when not shown.
 - payment_type is cash, upi, card, or emi.
+- The owner may also write a sentence with the photos. Use that sentence as well. It can add or correct a field that is not in the photos.
 """
 
 COLOR_FIX = {
@@ -86,6 +98,13 @@ def as_int(value: object) -> int | None:
     return int(digits) if digits else None
 
 
+def _tidy_model(value: object) -> str:
+    text = str(value or "").strip()
+    if text.lower() in {"and", "is", "a", "the", "of", "i", "s"}:
+        return ""
+    return " ".join(part.capitalize() if part.isalpha() and part.islower() else part for part in text.split())
+
+
 def normalize_ai(data: dict) -> dict:
     payment = str(data.get("payment_type") or "").strip().lower()
     emi_count = as_int(data.get("emi_count")) or 0
@@ -96,9 +115,9 @@ def normalize_ai(data: dict) -> dict:
     return {
         "name": str(data.get("name") or "").strip(),
         "mobile": mobile_from(data.get("mobile")),
-        "address": str(data.get("address") or "").strip(),
+        "address": clip_address(data.get("address") or ""),
         "brand": str(data.get("brand") or "").strip(),
-        "model": str(data.get("model") or "").strip(),
+        "model": _tidy_model(data.get("model")),
         "variant_color": COLOR_FIX.get(str(data.get("variant_color") or "").strip().lower(), str(data.get("variant_color") or "").strip()),
         "imei1": imei_from(data.get("imei1")),
         "imei2": "" if imei_from(data.get("imei2")) == imei_from(data.get("imei1")) else imei_from(data.get("imei2")),
@@ -140,6 +159,7 @@ def merge_fields(rules: dict, ai: dict) -> dict:
         "sale_price": _number_field(ai, rules, "sale_price"),
         "down_payment": _number_field(ai, rules, "down_payment") or 0,
         "emi_count": emi_count,
+        "emi_frequency": rules.get("emi_frequency") if rules.get("emi_frequency") in {"monthly", "quarterly", "half_yearly", "yearly"} else "monthly",
         "payment_type": payment or "cash",
         "notes": _text_field(ai, rules, "notes"),
         "source": "ai",
@@ -147,6 +167,7 @@ def merge_fields(rules: dict, ai: dict) -> dict:
     if filled["payment_type"] != "emi":
         filled["down_payment"] = 0
         filled["emi_count"] = 0
+        filled["emi_frequency"] = "monthly"
     warnings = []
     if not filled["name"]:
         warnings.append("Customer name was not found. Type it before saving.")
@@ -207,14 +228,22 @@ def _user_prompt(text: str, language: str, current: dict | None = None, focus: s
     return f"Language: {language_name}\n{already}{waiting}New sentence:\n{text}"
 
 
-def _chat(messages: list[dict], timeout: float) -> str:
+def chosen_model(requested: str | None) -> str:
+    if requested and requested in HOSTINGER_MODEL_IDS:
+        return requested
+    if settings.openai_model in HOSTINGER_MODEL_IDS:
+        return settings.openai_model
+    return "claude-haiku-4.5"
+
+
+def _chat(messages: list[dict], timeout: float, model: str | None = None) -> str:
     if not settings.openai_api_key.strip():
         raise RuntimeError("AI needs the Hostinger key in backend/.env.")
     response = httpx.post(
         f"{settings.openai_base_url.rstrip('/')}/chat/completions",
         headers={"Authorization": f"Bearer {settings.openai_api_key.strip()}"},
         json={
-            "model": settings.openai_model,
+            "model": chosen_model(model),
             "temperature": 0,
             "max_tokens": 700,
             "messages": messages,
@@ -225,25 +254,54 @@ def _chat(messages: list[dict], timeout: float) -> str:
     return response.json()["choices"][0]["message"]["content"]
 
 
-def ask_openai(text: str, language: str, current: dict | None = None, focus: str | None = None) -> dict:
+def ask_openai(text: str, language: str, current: dict | None = None, focus: str | None = None, model: str | None = None) -> dict:
     content = _chat(
         [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": _user_prompt(text, language, current, focus)},
         ],
         timeout=25,
+        model=model,
     )
     return normalize_ai(_read_json(content))
 
 
-def fill_from_images(images: list[tuple[str, bytes]], language: str = "hi", current: dict | None = None) -> dict:
+def _apply_spoken(fields: dict, prompt: str, focus: str | None) -> dict:
+    spoken = apply_focus(prompt, extract_sale_fields(prompt), focus if focus in FOCUS_FIELDS else None)
+    for key in ("name", "mobile", "address", "brand", "model", "variant_color", "imei1", "imei2", "notes"):
+        if spoken.get(key):
+            fields[key] = spoken[key]
+    for key in ("sale_price", "down_payment", "emi_count"):
+        if isinstance(spoken.get(key), int) and spoken[key] > 0:
+            fields[key] = spoken[key]
+    if spoken.get("emi_count"):
+        fields["payment_type"] = "emi"
+        fields["emi_count"] = spoken["emi_count"]
+    elif spoken.get("payment_type") in {"cash", "upi", "card"} and re.search(r"cash|upi|card|नकद", prompt, flags=re.IGNORECASE):
+        fields["payment_type"] = spoken["payment_type"]
+    return fields
+
+
+def fill_from_images(
+    images: list[tuple[str, bytes]],
+    language: str = "hi",
+    current: dict | None = None,
+    model: str | None = None,
+    prompt: str = "",
+    focus: str | None = None,
+) -> dict:
     language_name = "Hindi" if language == "hi" else "English"
     already = ""
     if current:
         kept = {key: value for key, value in current.items() if value not in ("", 0, None, False)}
         if kept:
-            already = f"Already on the form, change only if a photo shows a correction:\n{json.dumps(kept, ensure_ascii=False)}\n"
-    parts: list[dict] = [{"type": "text", "text": f"Language: {language_name}\n{already}Read the photos and fill the sale form."}]
+            already = f"Already on the form, change only if a photo or the sentence shows a correction:\n{json.dumps(kept, ensure_ascii=False)}\n"
+    note = ""
+    if prompt.strip():
+        note += f"The owner also said:\n{prompt.strip()}\n"
+    if focus in FOCUS_LABELS:
+        note += f"The form is waiting for the {FOCUS_LABELS[focus]}. If the sentence is only that answer, put it in that field.\n"
+    parts: list[dict] = [{"type": "text", "text": f"Language: {language_name}\n{already}{note}Read the photos and fill the sale form."}]
     for fmt, data in images:
         mime = "image/jpeg" if fmt == "jpeg" else f"image/{fmt}"
         encoded = base64.b64encode(data).decode("ascii")
@@ -254,16 +312,19 @@ def fill_from_images(images: list[tuple[str, bytes]], language: str = "hi", curr
             {"role": "user", "content": parts},
         ],
         timeout=45,
+        model=model,
     )
     fields = with_imei_status(normalize_ai(_read_json(content)))
+    if prompt.strip():
+        fields = with_imei_status(_apply_spoken(fields, prompt, focus))
     fields["source"] = "image"
     fields["warnings"] = []
     return fields
 
 
-def ask_model(text: str, language: str, current: dict | None = None, focus: str | None = None) -> dict | None:
+def ask_model(text: str, language: str, current: dict | None = None, focus: str | None = None, model: str | None = None) -> dict | None:
     if settings.openai_api_key.strip():
-        return ask_openai(text, language, current, focus)
+        return ask_openai(text, language, current, focus, model)
     return None
 
 
@@ -341,11 +402,11 @@ def with_imei_status(fields: dict) -> dict:
     return fields
 
 
-def fill_sale_fields(text: str, language: str = "hi", current: dict | None = None, focus: str | None = None) -> dict:
+def fill_sale_fields(text: str, language: str = "hi", current: dict | None = None, focus: str | None = None, model: str | None = None) -> dict:
     waiting = focus if focus in FOCUS_FIELDS else None
     rules = extract_sale_fields(text)
     try:
-        ai = ask_model(text, language, current, waiting)
+        ai = ask_model(text, language, current, waiting, model)
     except Exception as exc:
         logger.warning("AI form fill failed: %s", exc)
         rules["source"] = "rules"

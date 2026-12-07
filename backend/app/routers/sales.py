@@ -19,6 +19,8 @@ class ExtractIn(BaseModel):
     text: str = Field(min_length=1)
     language: str = "hi"
     current: dict = Field(default_factory=dict)
+    focus: str = ""
+    model: str = ""
 
 
 class ChatTurnIn(BaseModel):
@@ -38,6 +40,8 @@ class SaleIn(BaseModel):
     sale_price: int
     down_payment: int = 0
     emi_count: int = 0
+    emi_amount: int = 0
+    emi_frequency: str = "monthly"
     payment_type: str
     voice_text: str = ""
     chat: list[ChatTurnIn] = Field(default_factory=list)
@@ -50,7 +54,7 @@ class SaleIn(BaseModel):
 @router.post("/extract")
 def extract(body: ExtractIn, _user: User = Depends(get_current_user)):
     language = "en" if body.language == "en" else "hi"
-    return fill_sale_fields(body.text, language, body.current or None)
+    return fill_sale_fields(body.text, language, body.current or None, body.focus or None, body.model or None)
 
 
 @router.post("/extract-image")
@@ -58,6 +62,9 @@ async def extract_image(
     files: list[UploadFile] = File(...),
     language: str = Form("hi"),
     current: str = Form(""),
+    model: str = Form(""),
+    prompt: str = Form(""),
+    focus: str = Form(""),
     _user: User = Depends(get_current_user),
 ):
     if not files or len(files) > 4:
@@ -81,7 +88,14 @@ async def extract_image(
             except json.JSONDecodeError:
                 current_fields = {}
         try:
-            return fill_from_images(images, "en" if language == "en" else "hi", current_fields or None)
+            return fill_from_images(
+                images,
+                "en" if language == "en" else "hi",
+                current_fields or None,
+                model or None,
+                prompt,
+                focus or None,
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:

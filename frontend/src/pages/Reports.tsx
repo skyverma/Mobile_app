@@ -72,8 +72,14 @@ export function ReportsPage() {
         )}
         {period === "custom" && (
           <>
-            <input type="date" className="rounded-full border border-black/10 bg-white px-3 py-2" value={start} onChange={(event) => setStart(event.target.value)} />
-            <input type="date" className="rounded-full border border-black/10 bg-white px-3 py-2" value={end} onChange={(event) => setEnd(event.target.value)} />
+            <label className="flex items-center gap-2 text-sm font-semibold text-trinity-muted">
+              From
+              <input type="date" className="rounded-full border border-black/10 bg-white px-3 py-2" value={start} onChange={(event) => setStart(event.target.value)} />
+            </label>
+            <label className="flex items-center gap-2 text-sm font-semibold text-trinity-muted">
+              To
+              <input type="date" className="rounded-full border border-black/10 bg-white px-3 py-2" value={end} onChange={(event) => setEnd(event.target.value)} />
+            </label>
           </>
         )}
       </div>
@@ -88,7 +94,7 @@ export function ReportsPage() {
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead className="bg-trinity-yellow/70 text-trinity-ink">
                 <tr>
-                  {["Date", "Customer", "Model / IMEI", "Detail", "Amount", "Received", "Balance", "Running"].map((heading) => (
+                  {["Date", "Customer", "Model / IMEI", "Detail", "Amount", "Received", "Balance", "Running total"].map((heading) => (
                     <th key={heading} className="px-3 py-2 font-semibold">{heading}</th>
                   ))}
                 </tr>

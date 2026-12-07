@@ -1,6 +1,6 @@
 import { Mic } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { StatusPill } from "../components/StatusPill";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -44,6 +44,8 @@ type Dashboard = {
 
 export function DashboardPage() {
   const { token } = useAuth();
+  const location = useLocation();
+  const saved = (location.state as { saved?: string } | null)?.saved;
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState("");
 
@@ -56,7 +58,7 @@ export function DashboardPage() {
 
   const stats = [
     ["Today's sales", String(data.today_sales_count), inr(data.today_sales_amount)],
-    ["Received today", inr(data.today_received), "Cash, UPI, card and EMI"],
+    ["Received today", inr(data.today_received), "Payments recorded today"],
     ["Due soon", String(data.due_soon_count), inr(data.due_soon_amount)],
     ["Overdue", String(data.overdue_count), inr(data.overdue_amount)],
   ];
@@ -72,6 +74,7 @@ export function DashboardPage() {
           <Mic size={18} /> New sale
         </Link>
       </div>
+      {saved && <p className="rounded-2xl bg-trinity-green/15 px-4 py-3 text-sm font-semibold text-[#1e8f5a]">Saved {saved}. Paid in full.</p>}
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {stats.map(([label, value, hint]) => (
           <article key={label} className="rounded-3xl bg-white p-4 shadow-card">

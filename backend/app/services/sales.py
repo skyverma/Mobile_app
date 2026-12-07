@@ -5,7 +5,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models import AuditLog, Customer, EmiPlan, Installment, Payment, Sale
-from app.services.emi_schedule import emi_amount_for, imei_is_valid, mobile_is_valid, schedule_rows
+from app.services.emi_schedule import EMI_GAPS, emi_plan, imei_is_valid, mobile_is_valid, schedule_rows
 from app.services.reminders import refresh_statuses
 
 
@@ -68,13 +68,12 @@ def validate_sale(db: Session, payload: dict) -> list[dict]:
     if payment_type not in {"cash", "upi", "card", "emi"}:
         errors.append({"field": "payment_type", "message": "Choose cash, UPI, card, or EMI."})
     if payment_type == "emi":
-        if emi_count < 1:
-            errors.append({"field": "emi_count", "message": "Enter how many EMIs."})
-        elif emi_amount_for(price, down, emi_count) is None:
+        each = int(payload.get("emi_amount") or 0)
+        if emi_plan(price - down, emi_count or None, each or None) is None:
             errors.append(
                 {
                     "field": "emi_count",
-                    "message": "Down payment plus all EMIs must equal the price, in whole rupees.",
+                    "message": "Enter the months, the amount each month, or both. The down payment cannot pass the price.",
                 }
             )
     imeis = [imei1] if imei1 else []
@@ -137,14 +136,20 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
 
     if payment_type == "emi":
         down = int(payload.get("down_payment") or 0)
-        emi_count = int(payload["emi_count"])
-        rows = schedule_rows(sale_date, price, down, emi_count)
+        emi_count = int(payload.get("emi_count") or 0)
+        emi_amount = int(payload.get("emi_amount") or 0)
+        frequency = payload.get("emi_frequency") or "monthly"
+        if frequency not in EMI_GAPS:
+            frequency = "monthly"
+        rows = schedule_rows(sale_date, price, down, emi_count, emi_amount, frequency)
+        emi_rows = [row for row in rows if row["number"] > 0]
         plan = EmiPlan(
             sale_id=sale.id,
             total_price=price,
             down_payment=down,
-            emi_amount=rows[-1]["amount"],
-            number_of_emis=emi_count,
+            emi_amount=emi_rows[0]["amount"],
+            number_of_emis=len(emi_rows),
+            frequency=frequency,
             first_due_date=rows[1]["due_date"] if down else rows[0]["due_date"],
             status="running",
         )

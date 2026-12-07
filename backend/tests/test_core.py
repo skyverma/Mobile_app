@@ -13,7 +13,7 @@ if db_path.exists():
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.services.emi_schedule import imei_is_valid
+from app.services.emi_schedule import emi_plan, imei_is_valid, schedule_rows
 from app.services.ai_extract import apply_focus, fill_sale_fields, merge_fields, normalize_ai
 from app.services.sheet_import import image_format, parse_csv, parse_xlsx
 from app.services.voice_extract import extract_sale_fields
@@ -55,6 +55,50 @@ def test_english_and_hindi_sentences():
     assert hindi["sale_price"] == 50000
     assert hindi["emi_count"] == 9
     assert hindi["payment_type"] == "emi"
+
+
+def test_messy_sentence_keeps_address_to_the_place():
+    parsed = extract_sale_fields(
+        "custome is venu and mobile 6454321243 and address is mumbai and brand i s iphone and 17 pro "
+        "and black color and given at 1 lach and 50 lakhs remain for 12 months emi"
+    )
+    assert parsed["name"] == "Venu"
+    assert parsed["mobile"] == "6454321243"
+    assert parsed["address"] == "Mumbai"
+    assert parsed["brand"] == "iPhone"
+    assert parsed["model"] == "17 Pro"
+    assert parsed["variant_color"] == "Black"
+    assert parsed["sale_price"] == 100000
+    assert parsed["emi_count"] == 12
+    assert parsed["payment_type"] == "emi"
+    assert "brand" not in parsed["address"].lower()
+
+
+def test_emi_plan_accepts_months_amount_or_both():
+    assert emi_plan(50000, 10, None) == [5000] * 10
+    assert emi_plan(50000, None, 5000) == [5000] * 10
+    uneven = emi_plan(50000, 12, None)
+    assert uneven is not None and sum(uneven) == 50000 and len(uneven) == 12
+    both_short = emi_plan(50000, 12, 4000)
+    assert both_short == [4000] * 11 + [6000]
+    both_long = emi_plan(50000, 12, 5000)
+    assert both_long == [5000] * 10
+    assert sum(both_long or []) == 50000
+    from datetime import date
+
+    quarterly = schedule_rows(date(2026, 12, 7), 100000, 0, 4, 0, "quarterly")
+    assert [row["due_date"] for row in quarterly] == [
+        date(2027, 3, 7),
+        date(2027, 6, 7),
+        date(2027, 9, 7),
+        date(2027, 12, 7),
+    ]
+    half = schedule_rows(date(2026, 12, 7), 80000, 20000, 2, 30000, "half_yearly")
+    assert [row["due_date"] for row in half] == [date(2026, 12, 7), date(2027, 6, 7), date(2027, 12, 7)]
+    yearly = schedule_rows(date(2026, 1, 31), 20000, 0, 1, 0, "yearly")
+    assert yearly[0]["due_date"] == date(2027, 1, 31)
+    assert extract_sale_fields("emi quarterly")["emi_frequency"] == "quarterly"
+    assert extract_sale_fields("12 months emi")["emi_frequency"] == "monthly"
 
 
 def test_ai_fields_override_a_partial_guess():

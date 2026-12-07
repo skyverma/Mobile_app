@@ -25,11 +25,16 @@ export function CustomersPage() {
   const { token } = useAuth();
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<Customer[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [detail, setDetail] = useState<Detail | null>(null);
 
   useEffect(() => {
+    setLoaded(false);
     const handle = window.setTimeout(() => {
-      api<Customer[]>(`/api/customers?q=${encodeURIComponent(query)}`, {}, token).then(setRows).catch(() => setRows([]));
+      api<Customer[]>(`/api/customers?q=${encodeURIComponent(query)}`, {}, token)
+        .then(setRows)
+        .catch(() => setRows([]))
+        .finally(() => setLoaded(true));
     }, 250);
     return () => window.clearTimeout(handle);
   }, [query, token]);
@@ -53,7 +58,8 @@ export function CustomersPage() {
       />
       <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
         <div className="space-y-2">
-          {rows.length === 0 && <p className="text-sm text-trinity-muted">No matching customer.</p>}
+          {!loaded && <p className="text-sm text-trinity-muted">Loading customers…</p>}
+          {loaded && rows.length === 0 && <p className="text-sm text-trinity-muted">{query.trim() ? "No matching customer." : "No customers yet."}</p>}
           {rows.map((row) => (
             <button key={row.id} onClick={() => open(row.id)} className="block w-full rounded-2xl bg-white p-3 text-left shadow-card">
               <p className="font-semibold">{row.name}</p>

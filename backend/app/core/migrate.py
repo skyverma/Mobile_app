@@ -23,6 +23,17 @@ def ensure_payment_proof_columns(engine: Engine) -> None:
             conn.execute(text(statement))
 
 
+def ensure_emi_frequency_column(engine: Engine) -> None:
+    inspector = inspect(engine)
+    if "emi_plans" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("emi_plans")}
+    if "frequency" in existing:
+        return
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE emi_plans ADD COLUMN frequency VARCHAR(20) DEFAULT 'monthly'"))
+
+
 def ensure_sale_chat_column(engine: Engine) -> None:
     inspector = inspect(engine)
     if "sales" not in inspector.get_table_names():

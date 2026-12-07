@@ -44,6 +44,7 @@ def plan_payload(plan: EmiPlan, db: Session) -> dict:
         "down_payment": plan.down_payment,
         "emi_amount": plan.emi_amount,
         "number_of_emis": plan.number_of_emis,
+        "frequency": plan.frequency or "monthly",
         "first_due_date": plan.first_due_date,
         "received": received,
         "balance": plan.total_price - received,

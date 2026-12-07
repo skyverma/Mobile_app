@@ -1,4 +1,4 @@
-import { Check, FileSpreadsheet, FileText, Image as ImageIcon, Info, Mic, Plus, ScanLine, Send, Settings, Square } from "lucide-react";
+import { Check, FileSpreadsheet, FileText, Image as ImageIcon, Info, Mic, Plus, ScanLine, Send, Settings, Square, X } from "lucide-react";
 import { ChangeEvent, FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
@@ -17,6 +17,8 @@ type Draft = {
   sale_price: string;
   down_payment: string;
   emi_count: string;
+  emi_monthly: string;
+  emi_frequency: EmiGapId;
   payment_type: "cash" | "upi" | "card" | "emi";
   notes: string;
   reminder_consent: boolean;
@@ -34,25 +36,103 @@ const emptyDraft: Draft = {
   sale_price: "",
   down_payment: "",
   emi_count: "",
+  emi_monthly: "",
+  emi_frequency: "monthly",
   payment_type: "cash",
   notes: "",
   reminder_consent: true,
 };
 
-const fieldLabels: Record<string, [string, string]> = {
-  name: ["Customer", "ग्राहक"],
-  mobile: ["Mobile", "मोबाइल"],
-  address: ["Address", "पता"],
-  brand: ["Brand", "ब्रांड"],
-  model: ["Model", "मॉडल"],
-  variant_color: ["Colour", "रंग"],
-  imei1: ["IMEI", "आईएमईआई"],
-  imei2: ["IMEI 2", "आईएमईआई 2"],
-  sale_price: ["Price", "कीमत"],
-  down_payment: ["Down payment", "एडवांस"],
-  emi_count: ["Number of EMIs", "EMI की संख्या"],
-  notes: ["Notes", "नोट"],
+const fieldLabels: Record<string, string> = {
+  name: "Customer",
+  mobile: "Mobile",
+  address: "Address",
+  brand: "Brand",
+  model: "Model",
+  variant_color: "Colour",
+  imei1: "IMEI",
+  imei2: "IMEI 2",
+  sale_price: "Price",
+  down_payment: "Down payment",
+  emi_count: "Months",
+  emi_monthly: "Each month",
+  notes: "Notes",
 };
+
+type EmiGapId = "monthly" | "quarterly" | "half_yearly" | "yearly";
+
+const EMI_GAPS: Array<{ id: EmiGapId; label: string; count: string; each: string; one: string; many: string; due: string }> = [
+  { id: "monthly", label: "Monthly", count: "Months", each: "Each month", one: "month", many: "months", due: "Due on the same day each month." },
+  { id: "quarterly", label: "Quarterly", count: "Quarters", each: "Each quarter", one: "quarter", many: "quarters", due: "Due on the same day every 3 months." },
+  { id: "half_yearly", label: "Every 6 months", count: "How many", each: "Each payment", one: "payment", many: "payments", due: "Due on the same day every 6 months." },
+  { id: "yearly", label: "Yearly", count: "Years", each: "Each year", one: "year", many: "years", due: "Due on the same day each year." },
+];
+
+function emiGap(id: string | undefined) {
+  return EMI_GAPS.find((item) => item.id === id) ?? EMI_GAPS[0];
+}
+
+function emiAmounts(rest: number, months: number, monthly: number): number[] | null {
+  const hasMonths = months >= 1;
+  const hasMonthly = monthly >= 1;
+  if (rest <= 0 || (!hasMonths && !hasMonthly)) return null;
+  if (hasMonths && !hasMonthly) {
+    if (months > rest) return null;
+    const base = Math.floor(rest / months);
+    return Array(months - 1).fill(base).concat(base + (rest % months));
+  }
+  if (hasMonthly && !hasMonths) {
+    if (monthly >= rest) return [rest];
+    const full = Math.floor(rest / monthly);
+    const leftover = rest % monthly;
+    return Array(full).fill(monthly).concat(leftover ? [leftover] : []);
+  }
+  if (monthly * months === rest) return Array(months).fill(monthly);
+  if (monthly * months < rest) {
+    const last = rest - monthly * (months - 1);
+    if (last <= 0) return null;
+    return Array(months - 1).fill(monthly).concat(last);
+  }
+  if (monthly >= rest) return [rest];
+  const full = Math.floor(rest / monthly);
+  const leftover = rest % monthly;
+  return Array(full).fill(monthly).concat(leftover ? [leftover] : []);
+}
+
+function emiSentence(rest: number, amounts: number[] | null, price = 0, asked = 0, frequency = "monthly"): string {
+  const gap = emiGap(frequency);
+  const word = (count: number) => (count === 1 ? gap.one : gap.many);
+  if (price <= 0) {
+    return gap.id === "monthly"
+      ? "Enter the price, then the months or the amount each month."
+      : "Enter the price, then how many payments or the amount of each one.";
+  }
+  if (rest < 0) return "The down payment is more than the price.";
+  if (rest === 0) return "The down payment covers the price. Choose full payment, or lower the down payment.";
+  if (!amounts) {
+    return gap.id === "monthly"
+      ? "Enter the months, the amount each month, or both."
+      : "Enter how many payments, the amount of each one, or both.";
+  }
+  const regular = amounts[0];
+  const last = amounts[amounts.length - 1];
+  const count = amounts.length;
+  const cover = rest === price
+    ? `That covers ${inr(rest)}.`
+    : `That covers the ${inr(rest)} left after the down payment.`;
+  if (asked > count && amounts.every((item) => item === regular)) {
+    return `${asked} ${word(asked)} at ${inr(regular)} would collect more than is left, so this is ${count} ${word(count)} of ${inr(regular)}. ${cover}`;
+  }
+  if (amounts.every((item) => item === regular)) {
+    return `${count} ${word(count)} of ${inr(regular)}. ${cover}`;
+  }
+  const same = amounts.filter((item) => item === regular).length;
+  const lastName = gap.id === "half_yearly" ? "payment" : gap.one;
+  if (same === count - 1) {
+    return `${same} ${word(same)} of ${inr(regular)}, then ${inr(last)} in the last ${lastName}. ${cover}`;
+  }
+  return `${count} ${word(count)}. ${cover}`;
+}
 
 function luhn(imei: string) {
   if (!/^\d{15}$/.test(imei)) return false;
@@ -80,6 +160,7 @@ type ParsedSale = {
   sale_price?: number | null;
   down_payment?: number | null;
   emi_count?: number | null;
+  emi_frequency?: EmiGapId;
   payment_type?: Draft["payment_type"];
   notes?: string;
   warnings?: string[];
@@ -105,13 +186,29 @@ const missingNames: Record<string, string> = {
   sale_price: "Price",
 };
 
-type ChatTurn = { id: number; from: "you" | "shop"; text: string };
+type ChatTurn = { id: number; from: "you" | "shop"; text: string; images?: string[] };
+
+type PendingPhoto = { id: number; file: File; url: string };
+
+const AI_MODELS = [
+  { id: "claude-haiku-4.5", label: "Claude Haiku 4.5" },
+  { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
+  { id: "claude-sonnet-4.6", label: "Claude Sonnet 4.6" },
+  { id: "deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash" },
+  { id: "gpt-5.2", label: "GPT-5.2" },
+] as const;
+
+type AiModelId = (typeof AI_MODELS)[number]["id"];
+
+function isAiModel(value: unknown): value is AiModelId {
+  return AI_MODELS.some((item) => item.id === value);
+}
 
 const CHAT_KEY = "dezora_sale_chat";
 const welcomeTurn: ChatTurn = {
   id: 0,
   from: "shop",
-  text: "Describe the sale in English. Use + to add a photo or file. The gear beside the mic changes language.",
+  text: "Describe the sale in English. Use + to add a photo or file. The gear beside the mic changes language and the AI model.",
 };
 
 type StoredChat = {
@@ -119,6 +216,7 @@ type StoredChat = {
   nextId: number;
   draft: Draft;
   speechLang: "en" | "hi";
+  aiModel: AiModelId;
   acceptPrinted: boolean;
   guide: boolean;
   transcript: string;
@@ -135,11 +233,14 @@ function readStoredChat(): StoredChat | null {
         Boolean(turn) && (turn.from === "you" || turn.from === "shop") && typeof turn.text === "string" && typeof turn.id === "number",
     );
     if (!turns.length) return null;
+    const oldWelcome = "Describe the sale in English. Use + to add a photo or file. The gear beside the mic changes language.";
+    if (turns[0]?.id === 0 && turns[0].text === oldWelcome) turns[0] = { ...turns[0], text: welcomeTurn.text };
     return {
       turns,
       nextId: Number(parsed.nextId) || turns.length,
       draft: { ...emptyDraft, ...(parsed.draft ?? {}) },
       speechLang: parsed.speechLang === "hi" ? "hi" : "en",
+      aiModel: isAiModel(parsed.aiModel) ? parsed.aiModel : "claude-haiku-4.5",
       acceptPrinted: Boolean(parsed.acceptPrinted),
       guide: Boolean(parsed.guide),
       transcript: typeof parsed.transcript === "string" ? parsed.transcript : "",
@@ -151,10 +252,8 @@ function readStoredChat(): StoredChat | null {
 
 function imeiHint(value: string) {
   const digits = value.replace(/\D/g, "");
-  if (!digits) return "15 digits on the box. The last digit is a check digit. / बॉक्स के 15 अंक, आखिरी अंक चेक है।";
-  if (digits.length !== 15) return `${digits.length}/15 digits. Read all 15 from the box. / 15 अंक पूरे बोलें।`;
-  if (!luhn(digits)) return "15 digits, but the check digit does not match. A digit was misheard. Say the IMEI again. / 15 अंक हैं, पर चेक डिजिट गलत है। दोबारा बोलें।";
-  return "IMEI check passed. / IMEI सही है।";
+  if (digits.length !== 15) return "Enter all 15 digits.";
+  return "Check digit does not match.";
 }
 
 export function SalePage() {
@@ -162,6 +261,7 @@ export function SalePage() {
   const navigate = useNavigate();
   const [savedChat] = useState(() => readStoredChat());
   const [speechLang, setSpeechLang] = useState<"hi" | "en">(savedChat?.speechLang ?? "en");
+  const [aiModel, setAiModel] = useState<AiModelId>(savedChat?.aiModel ?? "claude-haiku-4.5");
   const [transcript, setTranscript] = useState(savedChat?.transcript ?? "");
   const [draft, setDraft] = useState<Draft>(savedChat?.draft ?? emptyDraft);
   const [heard, setHeard] = useState<string[]>([]);
@@ -173,17 +273,19 @@ export function SalePage() {
   const [acceptPrinted, setAcceptPrinted] = useState(savedChat?.acceptPrinted ?? false);
   const [imeiHelpOpen, setImeiHelpOpen] = useState(false);
   const [guide, setGuide] = useState(savedChat?.guide ?? false);
-  const [answer, setAnswer] = useState("");
   const [sheetRows, setSheetRows] = useState<ParsedSale[]>([]);
   const [turns, setTurns] = useState<ChatTurn[]>(savedChat?.turns ?? [welcomeTurn]);
+  const [pendingPhotos, setPendingPhotos] = useState<PendingPhoto[]>([]);
+  const pendingPhotosRef = useRef<PendingPhoto[]>([]);
   const [sectionsOpen, setSectionsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const turnId = useRef(savedChat?.nextId ?? 1);
+  const photoId = useRef(1);
   const chatEnd = useRef<HTMLDivElement | null>(null);
   const recognition = useRef<SpeechRecognition | null>(null);
   const keepListening = useRef(false);
-  const heardBase = useRef("");
-  const spoken = useRef("");
+  const heardBase = useRef(savedChat?.transcript ?? "");
+  const spoken = useRef(savedChat?.transcript ?? "");
   const listenGeneration = useRef(0);
   const imeiRef = useRef<HTMLInputElement | null>(null);
   const imageRef = useRef<HTMLInputElement | null>(null);
@@ -194,25 +296,34 @@ export function SalePage() {
   const price = Number(draft.sale_price || 0);
   const down = Number(draft.down_payment || 0);
   const count = Number(draft.emi_count || 0);
-  const emiAmount = useMemo(() => {
-    if (draft.payment_type !== "emi" || count < 1 || price <= 0 || down > price) return null;
-    const remaining = price - down;
-    if (remaining % count !== 0) return null;
-    return remaining / count;
-  }, [count, down, draft.payment_type, price]);
+  const rest = price - down;
+  const monthly = Number(draft.emi_monthly || 0);
+  const amounts = useMemo(
+    () => (draft.payment_type === "emi" ? emiAmounts(rest, count, monthly) : null),
+    [count, draft.payment_type, monthly, rest],
+  );
 
   const missing = [
-    draft.name.trim().length < 2 ? "Customer / ग्राहक" : "",
-    !/^[6-9]\d{9}$/.test(draft.mobile) ? "Mobile / मोबाइल" : "",
-    !draft.brand.trim() ? "Brand / ब्रांड" : "",
-    !draft.model.trim() ? "Model / मॉडल" : "",
+    draft.name.trim().length < 2 ? "Customer" : "",
+    !/^[6-9]\d{9}$/.test(draft.mobile) ? "Mobile" : "",
+    !draft.brand.trim() ? "Brand" : "",
+    !draft.model.trim() ? "Model" : "",
     !(luhn(draft.imei1) || (acceptPrinted && /^\d{15}$/.test(draft.imei1))) ? "IMEI" : "",
-    price <= 0 ? "Price / कीमत" : "",
+    price <= 0 ? "Price" : "",
+    draft.payment_type === "emi" && !amounts ? "EMI plan" : "",
   ].filter(Boolean);
+  const onEmi = draft.payment_type === "emi";
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
     if (key === "imei1" || key === "imei2") setAcceptPrinted(false);
+  }
+
+  function chooseSale(kind: "full" | "emi") {
+    setDraft((current) => ({
+      ...current,
+      payment_type: kind === "emi" ? "emi" : current.payment_type === "emi" ? "cash" : current.payment_type,
+    }));
   }
 
   const imeiNeedsAcceptance = [draft.imei1, draft.imei2].some((value) => /^\d{15}$/.test(value) && !luhn(value));
@@ -236,7 +347,7 @@ export function SalePage() {
     const next: Draft = { ...draft };
     const changed: string[] = [];
     const apply = (key: keyof Draft, value: string) => {
-      if (!value) return;
+      if (!value || String(next[key] ?? "") === value) return;
       next[key] = value as never;
       changed.push(key);
     };
@@ -251,54 +362,61 @@ export function SalePage() {
     if (parsed.sale_price) apply("sale_price", String(parsed.sale_price));
     if (parsed.down_payment) apply("down_payment", String(parsed.down_payment));
     if (parsed.emi_count) apply("emi_count", String(parsed.emi_count));
+    if (parsed.emi_frequency && parsed.emi_frequency !== next.emi_frequency) {
+      next.emi_frequency = parsed.emi_frequency;
+      changed.push("emi_frequency");
+    }
     if (parsed.notes) apply("notes", parsed.notes);
-    if ((mode === "record" || talksPayment) && parsed.payment_type) next.payment_type = parsed.payment_type;
-    else if (parsed.emi_count) next.payment_type = "emi";
+    if ((mode === "record" || talksPayment) && parsed.payment_type && parsed.payment_type !== next.payment_type) {
+      next.payment_type = parsed.payment_type;
+      changed.push("payment_type");
+    } else if ((parsed.emi_count || (parsed.emi_frequency && parsed.emi_frequency !== "monthly")) && next.payment_type !== "emi") {
+      next.payment_type = "emi";
+      changed.push("payment_type");
+    }
     if (next.imei2 && next.imei2 === next.imei1) next.imei2 = "";
     setDraft(next);
     setHeard(changed);
     setGuide(true);
-    setAnswer("");
     setFieldErrors({});
-    return changed.length;
+    const ready = next.name.trim().length >= 2
+      && /^[6-9]\d{9}$/.test(next.mobile)
+      && Boolean(next.brand.trim() && next.model.trim())
+      && (luhn(next.imei1) || (acceptPrinted && /^\d{15}$/.test(next.imei1)))
+      && Number(next.sale_price || 0) > 0;
+    return { changed, ready };
   }
 
   useEffect(() => {
     const payload: StoredChat = {
-      turns,
+      turns: turns.map(({ id, from, text }) => ({ id, from, text })),
       nextId: turnId.current,
       draft,
       speechLang,
+      aiModel,
       acceptPrinted,
       guide,
       transcript,
     };
     localStorage.setItem(CHAT_KEY, JSON.stringify(payload));
-  }, [acceptPrinted, draft, guide, speechLang, transcript, turns]);
+  }, [acceptPrinted, aiModel, draft, guide, speechLang, transcript, turns]);
 
-  function say(from: "you" | "shop", text: string) {
+  function say(from: "you" | "shop", text: string, images: string[] = []) {
     const id = turnId.current;
     turnId.current += 1;
-    setTurns((current) => [...current, { id, from, text }]);
-  }
-
-  function answerQuestion() {
-    if (!nextQuestion || !answer.trim()) return;
-    say("you", answer.trim());
-    update(nextQuestion.key, answer.trim());
-    setAnswer("");
+    setTurns((current) => [...current, { id, from, text, images }]);
   }
 
   useEffect(() => {
     chatEnd.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [turns, nextQuestion, listening, sheetRows.length]);
+  }, [turns, nextQuestion, listening, sheetRows.length, pendingPhotos.length]);
 
   useEffect(() => {
     const box = composerRef.current;
     if (!box) return;
     box.style.height = "auto";
     box.style.height = `${Math.min(box.scrollHeight, 280)}px`;
-  }, [transcript, answer, nextQuestion]);
+  }, [transcript, nextQuestion]);
 
   function startSpeech() {
     const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -321,6 +439,7 @@ export function SalePage() {
     let lastStart = 0;
     let quickEnds = 0;
     session.onresult = (event) => {
+      if (listenGeneration.current !== generation) return;
       let interim = "";
       for (let index = event.resultIndex; index < event.results.length; index += 1) {
         const piece = event.results[index][0].transcript.trim();
@@ -379,11 +498,32 @@ export function SalePage() {
   }
 
   function stopSpeech() {
-    listenGeneration.current += 1;
     keepListening.current = false;
-    recognition.current?.stop();
+    const session = recognition.current;
+    const generation = listenGeneration.current;
     recognition.current = null;
     setListening(false);
+    if (!session) {
+      listenGeneration.current += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (listenGeneration.current === generation) listenGeneration.current += 1;
+        heardBase.current = spoken.current;
+        resolve();
+      };
+      session.onend = finish;
+      try {
+        session.stop();
+      } catch {
+        finish();
+      }
+      window.setTimeout(finish, 800);
+    });
   }
 
   useEffect(() => () => {
@@ -391,32 +531,59 @@ export function SalePage() {
     recognition.current?.stop();
   }, []);
 
+  function clearComposer() {
+    spoken.current = "";
+    heardBase.current = "";
+    setTranscript("");
+  }
+
   async function fillFromSpeech() {
-    if (listening) stopSpeech();
-    if (!transcript.trim()) {
-      setError("Say the sale, or type it, before filling the form.");
+    if (listening || keepListening.current || recognition.current) await stopSpeech();
+    const said = (spoken.current || transcript).trim();
+    const photos = pendingPhotosRef.current;
+    if (!said && !photos.length) {
+      setError(speechLang === "hi" ? "पहले बोलें या लिखें, फिर भेजें।" : "Say the sale, or type it, before filling the form.");
       return;
     }
-    setBusy("extract");
-    const said = transcript.trim();
-    if (!said) {
-      setError("Say the sale, or type it, before filling the form.");
-      return;
-    }
-    say("you", said);
+    const waiting = nextQuestion?.key ?? "";
     setBusy("extract");
     setError("");
     try {
-      const parsed = await api<ParsedSale>("/api/sales/extract", { method: "POST", body: JSON.stringify({ text: said, language: speechLang, current: draft }) }, token);
+      let parsed: ParsedSale;
+      if (photos.length) {
+        const body = new FormData();
+        photos.forEach((photo) => body.append("files", photo.file));
+        body.append("language", speechLang);
+        body.append("model", aiModel);
+        body.append("current", JSON.stringify(draft));
+        body.append("prompt", said);
+        body.append("focus", waiting);
+        parsed = await api<ParsedSale>("/api/sales/extract-image", { method: "POST", body }, token);
+      } else {
+        parsed = await api<ParsedSale>(
+          "/api/sales/extract",
+          { method: "POST", body: JSON.stringify({ text: said, language: speechLang, current: draft, focus: waiting, model: aiModel }) },
+          token,
+        );
+      }
+      const caption = said || (photos.length === 1 ? "Photo" : `${photos.length} photos`);
+      say("you", caption, photos.map((photo) => photo.url));
+      pendingPhotosRef.current = [];
+      setPendingPhotos([]);
       const talksPayment = /emi|किस्त|advance|एडवांस|cash|नकद|upi|card|अग्रिम/i.test(said);
-      const changed = applyParsed(parsed, "partial", talksPayment);
-      setTranscript("");
-      if (!changed) {
+      const { changed, ready } = applyParsed(parsed, "partial", talksPayment);
+      clearComposer();
+      if (!changed.length) {
         const note = speechLang === "hi" ? "इस बात में कोई नया फ़ील्ड नहीं मिला। दोबारा बोलें।" : "Nothing new was found in that sentence. Say the missing part again.";
         setError(note);
         say("shop", note);
       } else {
-        say("shop", "I filled what I could. Answer the next question in this chat.");
+        const names = changed.map((key) => fieldLabels[key] || (key === "payment_type" ? "Payment" : key));
+        const filled = speechLang === "hi" ? `भर दिया: ${names.join(", ")}।` : `Filled ${names.join(", ")}.`;
+        const follow = ready
+          ? (speechLang === "hi" ? " फ़ॉर्म जाँचकर सेव करें।" : " Check the form and save.")
+          : (speechLang === "hi" ? " अगला जवाब बोलें या लिखें।" : " Say or type the next answer.");
+        say("shop", `${filled}${follow}`);
       }
     } catch (err) {
       const note = err instanceof ApiError ? err.message : "Could not read that sale.";
@@ -427,35 +594,33 @@ export function SalePage() {
     }
   }
 
-  async function onImages(event: ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files ?? []).slice(0, 4);
+  function onImages(event: ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(event.target.files ?? []);
     event.target.value = "";
     setSectionsOpen(false);
-    if (!files.length) return;
-    say("you", files.length === 1 ? "Photo attached." : `${files.length} photos attached.`);
-    setBusy("extract");
-    setError("");
-    const body = new FormData();
-    files.forEach((file) => body.append("files", file));
-    body.append("language", speechLang);
-    body.append("current", JSON.stringify(draft));
-    try {
-      const parsed = await api<ParsedSale>("/api/sales/extract-image", { method: "POST", body }, token);
-      const changed = applyParsed(parsed, "partial");
-      if (!changed) {
-        const note = speechLang === "hi" ? "फोटो में कोई फ़ील्ड नहीं मिला। अगला सवाल भरें।" : "No fields were readable in the photo. Answer the next question.";
-        setError(note);
-        say("shop", note);
-      } else {
-        say("shop", "I read the photo and filled what I could. Answer the next question here.");
-      }
-    } catch (err) {
-      const note = err instanceof ApiError ? err.message : "Could not read that photo.";
-      setError(note);
-      say("shop", note);
-    } finally {
-      setBusy("");
+    if (!picked.length) return;
+    const room = 4 - pendingPhotosRef.current.length;
+    const added = picked.slice(0, Math.max(room, 0)).map((file) => ({
+      id: photoId.current++,
+      file,
+      url: URL.createObjectURL(file),
+    }));
+    const next = [...pendingPhotosRef.current, ...added];
+    pendingPhotosRef.current = next;
+    setPendingPhotos(next);
+    if (picked.length > room) {
+      setError(speechLang === "hi" ? "एक बार में 4 फ़ोटो। इन्हें भेजकर और जोड़ें।" : "You can attach 4 photos at a time. Send these, then add more.");
+    } else {
+      setError("");
     }
+  }
+
+  function removePhoto(id: number) {
+    const photo = pendingPhotosRef.current.find((item) => item.id === id);
+    if (photo) URL.revokeObjectURL(photo.url);
+    const next = pendingPhotosRef.current.filter((item) => item.id !== id);
+    pendingPhotosRef.current = next;
+    setPendingPhotos(next);
   }
 
   async function onSheet(event: ChangeEvent<HTMLInputElement>) {
@@ -564,15 +729,16 @@ export function SalePage() {
     event.preventDefault();
     const problems: Record<string, string> = {};
     if (draft.name.trim().length < 2) problems.name = "Enter the customer name.";
-    if (!/^[6-9]\d{9}$/.test(draft.mobile)) problems.mobile = "Mobile number must be 10 digits.";
+    if (!draft.mobile.trim()) problems.mobile = "Enter the mobile number.";
+    else if (!/^[6-9]\d{9}$/.test(draft.mobile)) problems.mobile = "Enter a 10-digit mobile number starting with 6, 7, 8 or 9.";
     if (!draft.brand.trim()) problems.brand = "Enter the brand.";
     if (!draft.model.trim()) problems.model = "Enter the model.";
     const printedOk = (value: string) => acceptPrinted && /^\d{15}$/.test(value);
     if (!luhn(draft.imei1) && !printedOk(draft.imei1)) problems.imei1 = imeiHint(draft.imei1);
     if (draft.imei2 && !luhn(draft.imei2) && !printedOk(draft.imei2)) problems.imei2 = imeiHint(draft.imei2);
     if (price <= 0) problems.sale_price = "Enter the price.";
-    if (draft.payment_type === "emi" && emiAmount === null) {
-      problems.emi_count = "Down payment plus EMIs must equal the price.";
+    if (draft.payment_type === "emi" && !amounts) {
+      problems.emi_count = emiSentence(rest, null, price, count, draft.emi_frequency);
     }
     setFieldErrors(problems);
     if (Object.keys(problems).length) return;
@@ -587,7 +753,9 @@ export function SalePage() {
             ...draft,
             sale_price: price,
             down_payment: draft.payment_type === "emi" ? down : 0,
-            emi_count: draft.payment_type === "emi" ? count : 0,
+            emi_count: draft.payment_type === "emi" ? amounts?.length || 0 : 0,
+            emi_amount: draft.payment_type === "emi" ? amounts?.[0] || 0 : 0,
+            emi_frequency: draft.payment_type === "emi" ? emiGap(draft.emi_frequency).id : "monthly",
             voice_text: transcript,
             accept_printed_imei: acceptPrinted,
             chat: [
@@ -599,7 +767,8 @@ export function SalePage() {
         token,
       );
       localStorage.removeItem(CHAT_KEY);
-      navigate("/emi", { state: { saved: `${draft.name} · ${draft.brand} ${draft.model}` } });
+      const saved = `${draft.name} · ${draft.brand} ${draft.model}`;
+      navigate(draft.payment_type === "emi" ? "/emi" : "/", { state: { saved } });
     } catch (err) {
       if (err instanceof ApiError && Array.isArray(err.detail)) {
         const next: Record<string, string> = {};
@@ -627,14 +796,45 @@ export function SalePage() {
       <section className="relative z-10 overflow-visible rounded-3xl bg-white shadow-card">
         <div className="border-b border-black/5 px-4 py-3">
           <p className="font-bold text-trinity-navy">Sale chat</p>
-          <p className="text-xs text-trinity-muted">{speechLang === "en" ? "English" : "हिन्दी"}{listening ? " · listening" : ""}</p>
+          <p className="text-xs text-trinity-muted">{speechLang === "en" ? "English" : "हिन्दी"} · {AI_MODELS.find((item) => item.id === aiModel)?.label}{listening ? " · listening" : ""}</p>
         </div>
         <div className="max-h-96 space-y-3 overflow-auto bg-[#f7f8fa] px-4 py-4">
           {turns.map((turn) => (
             <div key={turn.id} className={`flex ${turn.from === "you" ? "justify-end" : "justify-start"}`}>
-              <p className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${turn.from === "you" ? "bg-trinity-navy text-white" : "bg-white text-trinity-ink shadow-card"}`}>{turn.text}</p>
+              <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${turn.from === "you" ? "bg-trinity-navy text-white" : "bg-white text-trinity-ink shadow-card"}`}>
+                {turn.images && turn.images.length > 0 && (
+                  <div className="mb-2 flex flex-wrap gap-1">
+                    {turn.images.map((url) => (
+                      <img key={url} src={url} alt="" className="h-16 w-16 rounded-lg object-cover" />
+                    ))}
+                  </div>
+                )}
+                {turn.text && <p>{turn.text}</p>}
+              </div>
             </div>
           ))}
+          {pendingPhotos.length > 0 && (
+            <div className="flex justify-end">
+              <div className="max-w-[85%] rounded-2xl bg-trinity-navy px-3 py-2 text-sm text-white">
+                <div className="flex flex-wrap gap-2">
+                  {pendingPhotos.map((photo) => (
+                    <div key={photo.id} className="relative">
+                      <img src={photo.url} alt="" className="h-16 w-16 rounded-lg object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => removePhoto(photo.id)}
+                        className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full bg-white text-trinity-navy"
+                        aria-label="Remove photo"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-white/80">{speechLang === "hi" ? "फ़ोटो जुड़ गई। और जोड़ें, फिर प्रॉम्प्ट भेजें।" : "Attached. Add more, then send a prompt."}</p>
+              </div>
+            </div>
+          )}
           {listening && (
             <div className="flex items-end gap-1">
               {[0, 1, 2, 3, 4].map((bar) => (
@@ -710,24 +910,27 @@ export function SalePage() {
               ref={composerRef}
               rows={1}
               className="max-h-[280px] min-h-10 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 outline-none"
-              placeholder={nextQuestion ? nextQuestion.placeholder : speechLang === "hi" ? "हिन्दी में लिखें" : "Describe the sale"}
-              value={nextQuestion ? answer : transcript}
-              onChange={(event) => (nextQuestion ? setAnswer(event.target.value) : setTranscript(event.target.value))}
+              placeholder={pendingPhotos.length ? (speechLang === "hi" ? "प्रॉम्प्ट लिखें, फिर भेजें" : "Add a prompt, then send") : nextQuestion ? nextQuestion.placeholder : speechLang === "hi" ? "हिन्दी में लिखें या बोलें" : "Describe the sale, or answer the question"}
+              value={transcript}
+              onChange={(event) => {
+                spoken.current = event.target.value;
+                heardBase.current = event.target.value;
+                setTranscript(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
-                  if (nextQuestion) answerQuestion();
-                  else void fillFromSpeech();
+                  void fillFromSpeech();
                 }
               }}
             />
-            {(nextQuestion ? answer.trim() : transcript.trim()) && (
+            {(transcript.trim() || pendingPhotos.length > 0) && (
               <button
                 type="button"
-                onClick={() => (nextQuestion ? answerQuestion() : void fillFromSpeech())}
+                onClick={() => void fillFromSpeech()}
                 disabled={busy !== ""}
                 className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-trinity-navy disabled:opacity-60"
-                aria-label={nextQuestion ? "Answer" : "Send"}
+                aria-label="Send"
               >
                 <Send size={16} />
               </button>
@@ -743,7 +946,7 @@ export function SalePage() {
                 <Settings size={16} />
               </button>
               {settingsOpen && (
-                <div className="absolute right-0 top-full z-30 mt-2 w-48 overflow-hidden rounded-xl border border-black/10 bg-white py-1 shadow-lg">
+                <div className="absolute right-0 top-full z-30 mt-2 w-64 overflow-hidden rounded-xl border border-black/10 bg-white py-1 shadow-lg">
                   <p className="px-3 py-1.5 text-xs font-medium text-trinity-faint">Language</p>
                   <button type="button" onClick={() => setSpeechLang("en")} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
                     <span className="flex-1">English</span>
@@ -753,13 +956,21 @@ export function SalePage() {
                     <span className="flex-1">हिन्दी</span>
                     {speechLang === "hi" && <Check size={16} className="text-trinity-blue" />}
                   </button>
+                  <p className="mt-1 border-t border-black/5 px-3 py-1.5 text-xs font-medium text-trinity-faint">Model</p>
+                  {AI_MODELS.map((item) => (
+                    <button key={item.id} type="button" onClick={() => setAiModel(item.id)} className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm text-trinity-ink hover:bg-trinity-paper">
+                      <span className="flex-1">{item.label}</span>
+                      {aiModel === item.id && <Check size={16} className="text-trinity-blue" />}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
             <button
               type="button"
-              onClick={listening ? stopSpeech : startSpeech}
-              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-trinity-navy text-white"
+              onClick={() => (listening ? void stopSpeech() : startSpeech())}
+              disabled={busy !== ""}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-trinity-navy text-white disabled:opacity-60"
               aria-label={listening ? "Stop microphone" : "Start microphone"}
             >
               {listening ? <Square size={14} /> : <Mic size={16} />}
@@ -773,26 +984,51 @@ export function SalePage() {
       <form onSubmit={onSubmit} className="rounded-3xl bg-white p-5 shadow-card">
         <h2 className="text-lg font-bold text-trinity-navy">Check, then save</h2>
         {missing.length > 0 && <p className="mt-1 text-sm text-trinity-muted">Still needed: {missing.join(", ")}</p>}
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => chooseSale("full")}
+            className={`rounded-2xl border px-3 py-3 text-sm font-bold ${onEmi ? "border-black/10 text-trinity-ink" : "border-trinity-navy bg-trinity-navy text-white"}`}
+          >
+            Full payment
+          </button>
+          <button
+            type="button"
+            onClick={() => chooseSale("emi")}
+            className={`rounded-2xl border px-3 py-3 text-sm font-bold ${onEmi ? "border-trinity-navy bg-trinity-navy text-white" : "border-black/10 text-trinity-ink"}`}
+          >
+            On EMI
+          </button>
+        </div>
+        {onEmi && (
+          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {EMI_GAPS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => update("emi_frequency", item.id)}
+                className={`rounded-2xl border px-3 py-2 text-sm font-semibold ${emiGap(draft.emi_frequency).id === item.id ? "border-trinity-navy bg-trinity-navy text-white" : "border-black/10 text-trinity-ink"}`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {(Object.keys(fieldLabels) as Array<keyof typeof fieldLabels>).map((key) => (
+          {([
+            "brand", "model", "variant_color", "imei1", "imei2", "sale_price", "name", "mobile",
+            ...(onEmi ? ["address", "down_payment", "emi_count", "emi_monthly"] : ["notes"]),
+          ] as Array<keyof typeof fieldLabels>).map((key) => (
             <Fragment key={key}>
             <label className="text-sm font-semibold text-trinity-ink">
-              <span className="flex items-baseline justify-between gap-2">
-                <span>{fieldLabels[key][0]}</span>
-                <span className="text-xs font-medium text-trinity-faint">{fieldLabels[key][1]}</span>
-              </span>
+              <span>{key === "emi_count" ? emiGap(draft.emi_frequency).count : key === "emi_monthly" ? emiGap(draft.emi_frequency).each : fieldLabels[key]}</span>
               <input
                 ref={key === "imei1" ? imeiRef : undefined}
                 className={inputClass(key)}
                 value={String(draft[key as keyof Draft] ?? "")}
                 onChange={(event) => update(key as keyof Draft, event.target.value)}
               />
-              {(key === "imei1" || key === "imei2") && (
-                <span className={`mt-1 block text-xs font-medium ${String(draft[key] ?? "") && !luhn(String(draft[key]).replace(/\D/g, "")) ? "text-red-600" : luhn(String(draft[key] ?? "").replace(/\D/g, "")) ? "text-emerald-700" : "text-trinity-faint"}`}>
-                  {key === "imei2" && !draft.imei2 ? "Optional. Only if the box has a second IMEI. / दूसरा IMEI हो तभी भरें।" : imeiHint(String(draft[key] ?? ""))}
-                </span>
-              )}
-              {fieldErrors[key] && key !== "imei1" && key !== "imei2" && <span className="mt-1 block text-xs font-medium text-red-600">{fieldErrors[key]}</span>}
+              {fieldErrors[key] && <span className="mt-1 block text-xs font-medium text-red-600">{fieldErrors[key]}</span>}
             </label>
             {key === "imei2" && imeiNeedsAcceptance && (
               <div className="sm:col-span-2 rounded-2xl bg-trinity-wash px-3 py-2">
@@ -805,7 +1041,7 @@ export function SalePage() {
                     className="accent-trinity-blue"
                   />
                   <label htmlFor="accept-printed-imei" className="text-sm font-semibold text-trinity-ink">
-                    Accept printed IMEI / बॉक्स का IMEI सही है
+                    Accept printed IMEI
                   </label>
                   <button
                     type="button"
@@ -819,39 +1055,44 @@ export function SalePage() {
                 </div>
                 {imeiHelpOpen && (
                   <p className="mt-2 text-xs leading-5 text-trinity-muted">
-                    The last digit is worked out from the first 14. This number fails that check, so a digit may be wrong. Tick this only after you have read all 15 digits on the box. The sale then stores the number as written. It must still be 15 digits.
-                    <span className="mt-1 block">आखिरी अंक पहले 14 अंकों से बनता है। यह नंबर उस जाँच में फेल है। बॉक्स से 15 अंक पढ़ लेने के बाद ही टिक करें। सेल में वही नंबर दर्ज होगा।</span>
+                    The last digit is worked out from the first 14. This number fails that check, so a digit may be wrong. Tick this only after you have read all 15 digits on the box.
                   </p>
                 )}
               </div>
             )}
             </Fragment>
           ))}
-          <label className="text-sm font-semibold text-trinity-ink">
-            <span className="flex items-baseline justify-between gap-2">
-              <span>Payment</span>
-              <span className="text-xs font-medium text-trinity-faint">भुगतान</span>
-            </span>
-            <select className="mt-1 w-full rounded-2xl border border-black/10 px-3 py-3" value={draft.payment_type} onChange={(event) => update("payment_type", event.target.value as Draft["payment_type"])}>
-              <option value="cash">Cash / नकद</option>
-              <option value="upi">UPI</option>
-              <option value="card">Card / कार्ड</option>
-              <option value="emi">EMI / किस्त</option>
-            </select>
-          </label>
+          {onEmi ? (
+            <label className="text-sm font-semibold text-trinity-ink sm:col-span-2">
+              <span>{fieldLabels.notes}</span>
+              <input className={inputClass("notes")} value={draft.notes} onChange={(event) => update("notes", event.target.value)} />
+            </label>
+          ) : (
+            <label className="text-sm font-semibold text-trinity-ink">
+              <span>Paid by</span>
+              <select className="mt-1 w-full rounded-2xl border border-black/10 px-3 py-3" value={draft.payment_type} onChange={(event) => update("payment_type", event.target.value as Draft["payment_type"])}>
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="card">Card</option>
+              </select>
+            </label>
+          )}
         </div>
-        {draft.payment_type === "emi" && (
+        {onEmi && (
           <p className="mt-3 rounded-2xl bg-trinity-wash px-3 py-2 text-sm text-trinity-ink">
-            {emiAmount ? `${count} EMIs of ${inr(emiAmount)}. Due on the same day each month.` : "Down payment plus the EMIs must add up to the price."}
+            {emiSentence(rest, amounts, price, count, draft.emi_frequency)}
+            {amounts ? ` ${emiGap(draft.emi_frequency).due}` : ""}
           </p>
         )}
+        {onEmi && (
         <label className="mt-4 flex items-center gap-2 text-sm text-trinity-muted">
           <input type="checkbox" checked={draft.reminder_consent} onChange={(event) => update("reminder_consent", event.target.checked)} className="accent-trinity-blue" />
-          Customer agrees to WhatsApp EMI reminders / ग्राहक रिमाइंडर के लिए राज़ी है
+          Customer agrees to WhatsApp EMI reminders
         </label>
+        )}
         {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
         <button disabled={busy !== ""} className="mt-5 w-full rounded-2xl bg-trinity-yellow py-3 font-bold text-trinity-ink disabled:opacity-60 sm:w-auto sm:px-8">
-          {busy === "save" ? "Saving…" : "Confirm and save / सेव करें"}
+          {busy === "save" ? "Saving…" : "Confirm and save"}
         </button>
       </form>
     </div>

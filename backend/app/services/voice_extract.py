@@ -13,7 +13,7 @@ NUMBER_WORDS = {
     "chalis": 40, "pachaas": 50, "pachas": 50, "pachhas": 50,
     "saath": 60, "sath": 60, "sattar": 70, "assi": 80, "nabbe": 90,
     "sau": 100, "hazaar": 1000, "hazar": 1000, "hajaar": 1000, "hajar": 1000,
-    "lakh": 100000, "lac": 100000,
+    "lakh": 100000, "lac": 100000, "lach": 100000, "lakhs": 100000, "lacs": 100000,
     "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
     "eleven": 11, "twelve": 12, "twenty": 20, "thirty": 30, "forty": 40,
@@ -54,6 +54,11 @@ STOP_WORDS = {
 EMI_MARKERS = {"emi", "emis", "kisht", "kist", "installment", "installments", "ईएमआई", "इएमआई", "किस्त", "किश्त"}
 DOWN_MARKERS = {"advance", "down", "token", "booking", "deposit", "एडवांस", "अग्रिम", "ऐडवांस"}
 NAME_STOPS = {"for", "at", "imei", "price", "mobile", "phone", "with", "and", "emi", "address", "pata", "कीमत", "मोबाइल"}
+ADDRESS_CUT = re.compile(
+    r"\b(?:and\s+)?(?:brand|model|colou?r|color|price|given|sold|emi|mobile|imei|customer|custom\w*|name|payment|down|advance|phone|remain|remaining)\b",
+    flags=re.IGNORECASE,
+)
+MODEL_FILLERS = {"and", "is", "a", "an", "the", "of", "with"}
 
 
 def _consume_number(tokens: list[str], index: int) -> tuple[int, int]:
@@ -76,6 +81,17 @@ def _consume_number(tokens: list[str], index: int) -> tuple[int, int]:
             current += value
         index += 1
     return total + current, index
+
+
+def clip_address(text: str) -> str:
+    """Keep only the place. The next field label ends the address, even in a messy sentence."""
+    address = str(text or "").strip(" ,.")
+    address = re.sub(r"^(?:is|at|in)\s+", "", address, flags=re.IGNORECASE)
+    cut = ADDRESS_CUT.search(address)
+    if cut:
+        address = address[:cut.start()]
+    address = re.sub(r"\s+\band\s*$", "", address, flags=re.IGNORECASE).strip(" ,.")
+    return " ".join(part.capitalize() if part.isascii() else part for part in address.split())
 
 
 def extract_sale_fields(text: str) -> dict:
@@ -104,22 +120,29 @@ def extract_sale_fields(text: str) -> dict:
     emi_count = None
     down_payment = None
     money: list[int] = []
+    quoted_price = None
     for value, start, end in amounts:
         after_word = tokens[end] if end < len(tokens) else ""
         before_word = tokens[start - 1] if start else ""
+        earlier = tokens[start - 2] if start > 1 else ""
+        following = set(tokens[end:end + 4])
         marker_introduces_amount = False
         if after_word in DOWN_MARKERS and end + 1 < len(tokens):
             nxt = tokens[end + 1]
             after_next = tokens[end + 2] if end + 2 < len(tokens) else ""
             marker_introduces_amount = (nxt.isdigit() or nxt in NUMBER_WORDS) and after_next not in EMI_MARKERS
-        if value <= 60 and after_word in EMI_MARKERS:
+        if value <= 60 and (after_word in EMI_MARKERS or "emi" in following or (after_word in {"month", "months"} and "emi" in following)):
             emi_count = value
         elif (after_word in DOWN_MARKERS or before_word in DOWN_MARKERS) and not marker_introduces_amount:
             down_payment = value
+        elif after_word in {"remain", "remaining", "left", "balance"}:
+            continue
         elif value >= 100:
             money.append(value)
+            if before_word in {"at", "price", "for"} or earlier in {"given", "price", "sold"}:
+                quoted_price = value
 
-    sale_price = max(money) if money else None
+    sale_price = quoted_price if quoted_price is not None else (max(money) if money else None)
     if down_payment is None and sale_price is not None and len(money) >= 2:
         smaller = [item for item in money if item != sale_price]
         if smaller and emi_count:
@@ -130,7 +153,11 @@ def extract_sale_fields(text: str) -> dict:
     if name_match:
         name = name_match.group(1).strip(" ,.")
     else:
-        named = re.search(r"(?:customer|name|ग्राहक)\s+([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F ]{1,40})", raw, flags=re.IGNORECASE)
+        named = re.search(
+            r"(?:custom\w{0,6}|name|ग्राहक)\s+(?:is\s+)?([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F ]{1,40})",
+            raw,
+            flags=re.IGNORECASE,
+        )
         if not named:
             named = re.search(r"\bto\s+([A-Za-z][A-Za-z]+(?:\s+[A-Za-z]+){0,3})", raw, flags=re.IGNORECASE)
         if named:
@@ -149,15 +176,32 @@ def extract_sale_fields(text: str) -> dict:
         if token in BRAND_ALIASES:
             brand = BRAND_ALIASES[token]
             model_parts = []
-            for follow in original_tokens[position + 1:position + 4]:
+            started = False
+            for follow in original_tokens[position + 1:position + 6]:
                 lowered = follow.lower()
-                if lowered in STOP_WORDS or lowered in NUMBER_WORDS or follow.isdigit():
-                    break
                 if lowered in COLOR_ALIASES:
                     color = COLOR_ALIASES[lowered]
+                    if started:
+                        break
+                    continue
+                if lowered in MODEL_FILLERS or len(lowered) == 1:
+                    if started:
+                        break
+                    continue
+                if lowered in STOP_WORDS or lowered in NUMBER_WORDS:
+                    break
+                if follow.isdigit():
+                    if int(follow) > 200:
+                        break
+                    model_parts.append(follow)
+                    started = True
                     continue
                 model_parts.append(follow)
-            model = " ".join(model_parts)
+                started = True
+            model = " ".join(
+                part.capitalize() if part.isalpha() and part.islower() else part
+                for part in model_parts
+            )
             break
     if not color:
         for token in original_tokens:
@@ -168,9 +212,18 @@ def extract_sale_fields(text: str) -> dict:
     address = ""
     address_match = re.search(r"(?:address|pata|पता)\s+(.+)$", raw, flags=re.IGNORECASE)
     if address_match:
-        address = address_match.group(1).strip(" ,.")
+        address = clip_address(address_match.group(1))
 
-    if emi_count:
+    frequency = "monthly"
+    lowered_raw = raw.lower()
+    if re.search(r"quarter|तिमाही", lowered_raw):
+        frequency = "quarterly"
+    elif re.search(r"half[ -]?year|semi-?annual|every 6 months", lowered_raw):
+        frequency = "half_yearly"
+    elif re.search(r"\b(?:yearly|annually|every year)\b|सालाना|वार्षिक", lowered_raw):
+        frequency = "yearly"
+
+    if emi_count or frequency != "monthly":
         payment_type = "emi"
     elif "upi" in tokens:
         payment_type = "upi"
@@ -203,6 +256,7 @@ def extract_sale_fields(text: str) -> dict:
         "sale_price": sale_price,
         "down_payment": down_payment if payment_type == "emi" else 0,
         "emi_count": emi_count if payment_type == "emi" else 0,
+        "emi_frequency": frequency if payment_type == "emi" else "monthly",
         "payment_type": payment_type,
         "warnings": warnings,
     }

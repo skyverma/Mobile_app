@@ -22,6 +22,7 @@ type Plan = {
   total_price: number;
   emi_amount: number;
   number_of_emis: number;
+  frequency?: string;
   received: number;
   balance: number;
   sale: { customer_name: string; mobile: string; brand: string; model: string; imei1: string; consent: boolean };
@@ -51,6 +52,24 @@ type PayTarget = {
 };
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
+
+function planSummary(plan: Plan) {
+  const amounts = plan.installments.filter((row) => row.number > 0).map((row) => row.amount);
+  const gap = plan.frequency === "quarterly"
+    ? "quarterly"
+    : plan.frequency === "half_yearly"
+      ? "every 6 months"
+      : plan.frequency === "yearly"
+        ? "yearly"
+        : "monthly";
+  if (!amounts.length) return `${plan.number_of_emis} ${gap} EMIs`;
+  const regular = amounts[0];
+  const last = amounts[amounts.length - 1];
+  if (amounts.every((item) => item === regular)) return `${amounts.length} ${gap} EMIs of ${inr(regular)}`;
+  const same = amounts.filter((item) => item === regular).length;
+  if (same === amounts.length - 1) return `${same} ${gap} EMIs of ${inr(regular)}, then ${inr(last)}`;
+  return `${amounts.length} ${gap} EMIs adding up to ${inr(amounts.reduce((sum, item) => sum + item, 0))}`;
+}
 
 export function EmiPage() {
   const { token } = useAuth();
@@ -207,9 +226,7 @@ td,th{padding:8px 0;border-bottom:1px solid #f0f4f8;text-align:left}.right{text-
               <div className="h-3 overflow-hidden rounded-full bg-trinity-paper">
                 <div className="h-full rounded-full bg-trinity-green" style={{ width: `${width}%` }} />
               </div>
-              <p className="mt-2 text-sm text-trinity-muted">
-                {plan.number_of_emis} EMIs of {inr(plan.emi_amount)}
-              </p>
+              <p className="mt-2 text-sm text-trinity-muted">{planSummary(plan)}</p>
             </div>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[720px] text-left text-sm">
@@ -266,7 +283,7 @@ td,th{padding:8px 0;border-bottom:1px solid #f0f4f8;text-align:left}.right{text-
             <div>
               <h3 className="text-xl font-bold text-trinity-navy">Record payment with proof</h3>
               <p className="text-sm text-trinity-muted">
-                {payFor.customerName} · due {prettyDate(payFor.installment.due_date)}. Sending WhatsApp does not record this.
+                {payFor.customerName} · due {prettyDate(payFor.installment.due_date)}. This is saved only after you attach the payment screenshot.
               </p>
             </div>
             <label className="block text-sm font-semibold">
