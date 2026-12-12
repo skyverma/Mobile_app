@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.security import get_current_user
-from app.models import EmiPlan, Installment, Sale
+from app.models import EmiPlan, Installment, Sale, StockUnit
 from app.services.reminders import reminder_message, whatsapp_url
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -14,6 +14,7 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 def sale_card(sale: Sale) -> dict:
     received = sum(payment.amount for payment in sale.payments)
+    price = sale.sale_price
     return {
         "id": sale.id,
         "sale_date": sale.sale_date,
@@ -23,10 +24,23 @@ def sale_card(sale: Sale) -> dict:
         "model": sale.model,
         "variant_color": sale.variant_color,
         "imei1": sale.imei1,
-        "sale_price": sale.sale_price,
+        "sale_price": price,
         "payment_type": sale.payment_type,
         "received": received,
-        "balance": sale.sale_price - received,
+        "balance": price - received,
+        "percent": 0 if price <= 0 else min(100, round(received / price * 100)),
+    }
+
+
+def collection_summary(cards: list[dict]) -> dict:
+    price = sum(card["sale_price"] for card in cards)
+    received = sum(card["received"] for card in cards)
+    return {
+        "count": len(cards),
+        "sale_price": price,
+        "received": received,
+        "balance": price - received,
+        "percent": 0 if price <= 0 else min(100, round(received / price * 100)),
     }
 
 
@@ -59,7 +73,10 @@ def dashboard(db: Session = Depends(get_db), _user=Depends(get_current_user)):
         .all()
     )
     today_sales = [sale for sale in sales if sale.sale_date == today]
-    latest = sorted(sales, key=lambda sale: (sale.sale_date, sale.id), reverse=True)[:8]
+    devices = [
+        sale_card(sale)
+        for sale in sorted(sales, key=lambda sale: (sale.sale_date, sale.id), reverse=True)
+    ]
     installments = (
         db.query(Installment)
         .options(joinedload(Installment.plan).joinedload(EmiPlan.sale).joinedload(Sale.customer))
@@ -87,6 +104,9 @@ def dashboard(db: Session = Depends(get_db), _user=Depends(get_current_user)):
         "due_soon_amount": sum(row.amount - row.paid_amount for row in due_soon),
         "overdue_count": len(overdue),
         "overdue_amount": sum(row.amount - row.paid_amount for row in overdue),
-        "latest_sales": [sale_card(sale) for sale in latest],
+        "in_stock_count": db.query(StockUnit).filter(StockUnit.status == "in_stock").count(),
+        "collection": collection_summary(devices),
+        "devices": devices,
+        "latest_sales": devices[:8],
         "reminders": [reminder_card(row) for row in sorted(open_rows, key=lambda item: item.due_date)],
     }

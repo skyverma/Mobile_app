@@ -218,6 +218,13 @@ def test_owner_flow():
         assert body["shop_name"] == "DeZora Mobile"
         assert body["latest_sales"][0]["customer_name"] == "Rohit Kumar"
         assert body["latest_sales"][0]["balance"] == 45000
+        assert body["collection"]["sale_price"] == 50000
+        assert body["collection"]["received"] == 5000
+        assert body["collection"]["balance"] == 45000
+        assert body["collection"]["percent"] == 10
+        assert body["devices"][0]["brand"] == "Samsung"
+        assert body["devices"][0]["percent"] == 10
+        assert body["in_stock_count"] == 0
 
         plans = client.get("/api/emi", headers=headers)
         assert plans.status_code == 200
@@ -375,3 +382,76 @@ def test_customer_sheet_and_delete_warning_path():
         assert client.get(f"/api/customers/{customer_id}", headers=headers).status_code == 404
         assert client.get("/api/customers", params={"q": "9000000001"}, headers=headers).json() == []
         assert all(plan["sale"]["mobile"] != "9000000001" for plan in client.get("/api/emi", headers=headers).json())
+
+
+def test_shop_stock_drops_when_a_phone_is_sold():
+    with TestClient(app) as client:
+        login = client.post("/api/auth/login", json={"username": "owner", "password": "dezora123"})
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        created = client.post(
+            "/api/inventory/orders",
+            headers=headers,
+            json={
+                "supplier": "City mobiles",
+                "units": [
+                    {
+                        "brand": "Samsung",
+                        "model": "A55",
+                        "variant_color": "Blue",
+                        "imei1": "353918052345671",
+                        "purchase_price": 18000,
+                        "selling_price": 22000,
+                    },
+                    {
+                        "brand": "Vivo",
+                        "model": "Y28",
+                        "imei1": "353918052345689",
+                        "purchase_price": 12000,
+                    },
+                ],
+            },
+        )
+        assert created.status_code == 200
+        assert created.json()["phones"] == 2
+
+        stock = client.get("/api/inventory", headers=headers).json()
+        assert stock["in_stock"] == 2
+        assert stock["units"][0]["brand"] in {"Samsung", "Vivo"}
+
+        found = client.get("/api/inventory/lookup", params={"imei": "353918052345671"}, headers=headers)
+        assert found.json()["found"] is True
+        assert found.json()["model"] == "A55"
+        assert found.json()["selling_price"] == 22000
+
+        desk = client.get("/api/dashboard", headers=headers).json()
+        assert desk["in_stock_count"] == 2
+
+        sale = client.post(
+            "/api/sales",
+            headers=headers,
+            json={
+                "name": "Stock Buyer",
+                "mobile": "9000000002",
+                "brand": "Samsung",
+                "model": "A55",
+                "variant_color": "Blue",
+                "imei1": "353918052345671",
+                "sale_price": 22000,
+                "payment_type": "cash",
+            },
+        )
+        assert sale.status_code == 200
+        after = client.get("/api/inventory", headers=headers).json()
+        assert after["in_stock"] == 1
+        assert after["sold"] == 1
+        sold = next(unit for unit in after["units"] if unit["imei1"] == "353918052345671")
+        assert sold["status"] == "sold"
+        assert sold["customer_name"] == "Stock Buyer"
+        assert client.get("/api/dashboard", headers=headers).json()["in_stock_count"] == 1
+
+        buyer = client.get("/api/customers", params={"q": "9000000002"}, headers=headers).json()[0]
+        assert client.delete(f"/api/customers/{buyer['id']}", headers=headers).status_code == 200
+        for unit in client.get("/api/inventory", headers=headers).json()["units"]:
+            if unit["status"] == "in_stock":
+                assert client.delete(f"/api/inventory/units/{unit['id']}", headers=headers).status_code == 200
+        assert client.get("/api/dashboard", headers=headers).json()["in_stock_count"] == 0

@@ -131,6 +131,38 @@ class Notification(Base):
     installment: Mapped[Installment] = relationship(back_populates="notifications")
 
 
+class PurchaseOrder(Base):
+    __tablename__ = "purchase_orders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    supplier: Mapped[str] = mapped_column(String(160), default="")
+    ordered_on: Mapped[date] = mapped_column(Date)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    units: Mapped[list["StockUnit"]] = relationship(back_populates="order")
+
+
+class StockUnit(Base):
+    __tablename__ = "stock_units"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    purchase_order_id: Mapped[int] = mapped_column(ForeignKey("purchase_orders.id"), index=True)
+    brand: Mapped[str] = mapped_column(String(80))
+    model: Mapped[str] = mapped_column(String(80))
+    variant_color: Mapped[str] = mapped_column(String(80), default="")
+    imei1: Mapped[str] = mapped_column(String(15), unique=True, index=True)
+    imei2: Mapped[str] = mapped_column(String(15), default="")
+    purchase_price: Mapped[int] = mapped_column(Integer, default=0)
+    selling_price: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="in_stock", index=True)
+    sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    order: Mapped[PurchaseOrder] = relationship(back_populates="units")
+    sale: Mapped[Sale | None] = relationship()
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

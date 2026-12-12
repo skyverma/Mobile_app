@@ -5,7 +5,7 @@ from datetime import date
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.models import AuditLog, Customer, EmiPlan, Installment, Payment, Sale
+from app.models import AuditLog, Customer, EmiPlan, Installment, Payment, Sale, StockUnit
 from app.services.emi_schedule import EMI_GAPS, emi_plan, imei_is_valid, mobile_is_valid, schedule_rows
 from app.services.reminders import refresh_statuses
 
@@ -203,6 +203,16 @@ def create_sale(db: Session, payload: dict, user_id: int) -> Sale:
                 receipt_no=next_receipt(db),
             )
         )
+
+    imeis = [sale.imei1]
+    if sale.imei2:
+        imeis.append(sale.imei2)
+    for unit in db.query(StockUnit).filter(
+        StockUnit.status == "in_stock",
+        or_(StockUnit.imei1.in_(imeis), StockUnit.imei2.in_(imeis)),
+    ):
+        unit.status = "sold"
+        unit.sale_id = sale.id
 
     detail = f"{sale.brand} {sale.model} for {customer.name}"
     if payload.get("accept_printed_imei"):

@@ -311,6 +311,7 @@ export function SalePage() {
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [scanNote, setScanNote] = useState("");
+  const [stockNote, setStockNote] = useState("");
   const [acceptPrinted, setAcceptPrinted] = useState(savedChat?.acceptPrinted ?? false);
   const [imeiHelpOpen, setImeiHelpOpen] = useState(false);
   const [guide, setGuide] = useState(savedChat?.guide ?? false);
@@ -366,6 +367,54 @@ export function SalePage() {
     });
     if (key === "imei1" || key === "imei2") setAcceptPrinted(false);
   }
+
+  useEffect(() => {
+    const imei = imeiDigits(draft.imei1);
+    if (imei.length !== 15) {
+      setStockNote("");
+      return;
+    }
+    let cancelled = false;
+    api<{
+      found: boolean;
+      status?: string;
+      brand?: string;
+      model?: string;
+      variant_color?: string;
+      imei2?: string;
+      selling_price?: number;
+    }>(`/api/inventory/lookup?imei=${imei}`, {}, token)
+      .then((hit) => {
+        if (cancelled) return;
+        if (!hit.found) {
+          setStockNote("");
+          return;
+        }
+        if (hit.status !== "in_stock") {
+          setStockNote("This phone is already sold.");
+          return;
+        }
+        setDraft((current) => {
+          if (imeiDigits(current.imei1) !== imei) return current;
+          const next = {
+            ...current,
+            brand: hit.brand || current.brand,
+            model: hit.model || current.model,
+            variant_color: hit.variant_color || current.variant_color,
+            imei2: hit.imei2 && hit.imei2 !== imei ? hit.imei2 : current.imei2,
+            sale_price: current.sale_price || (hit.selling_price ? String(hit.selling_price) : current.sale_price),
+          };
+          return fillCalculatedEmi(next, "money");
+        });
+        setStockNote(`${hit.brand} ${hit.model} is in the shop. Details filled.`);
+      })
+      .catch(() => {
+        if (!cancelled) setStockNote("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft.imei1, token]);
 
   function chooseSale(kind: "full" | "emi") {
     setDraft((current) => fillCalculatedEmi({
@@ -1179,6 +1228,9 @@ export function SalePage() {
                 <span className={`mt-1 block text-xs font-medium ${imeiDigits(String(draft[key] ?? "")).length === 15 && luhn(imeiDigits(String(draft[key] ?? ""))) ? "text-emerald-700" : imeiDigits(String(draft[key] ?? "")).length ? "text-red-600" : "text-trinity-faint"}`}>
                   {key === "imei2" && !draft.imei2 ? "Optional. 0/15 digits." : imeiHint(String(draft[key] ?? ""))}
                 </span>
+              )}
+              {key === "imei1" && stockNote && (
+                <span className={`mt-1 block text-xs font-medium ${stockNote.includes("already sold") ? "text-red-600" : "text-emerald-700"}`}>{stockNote}</span>
               )}
               {key === "pan" && !fieldErrors.pan && <span className="mt-1 block text-xs font-medium text-trinity-faint">Optional. {draft.pan.length}/10, like ABCDE1234F.</span>}
               {key === "aadhaar" && !fieldErrors.aadhaar && <span className="mt-1 block text-xs font-medium text-trinity-faint">Optional. {draft.aadhaar.length}/12 digits.</span>}

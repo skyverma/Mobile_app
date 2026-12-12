@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
 from app.core.db import Base, SessionLocal, engine
 from app.core.migrate import ensure_customer_id_columns, ensure_emi_frequency_column, ensure_payment_proof_columns, ensure_sale_chat_column
-from app.routers import auth, customers, dashboard, emi, reports, sales
+from app.routers import auth, customers, dashboard, emi, inventory, reports, sales
 from app.services.reminders import refresh_statuses
 from app.services.seed import seed
 
@@ -68,6 +68,7 @@ app.include_router(sales.router)
 app.include_router(emi.router)
 app.include_router(customers.router)
 app.include_router(reports.router)
+app.include_router(inventory.router)
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
 
 

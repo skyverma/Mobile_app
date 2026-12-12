@@ -1,9 +1,10 @@
-import { FileSpreadsheet, LayoutDashboard, LogOut, Mic, Search, Smartphone } from "lucide-react";
+import { FileSpreadsheet, LayoutDashboard, LogOut, Mic, Package, Search, Smartphone } from "lucide-react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 
 const links = [
   { to: "/", label: "Home", icon: LayoutDashboard, end: true },
+  { to: "/stock", label: "Stock", icon: Package, end: false },
   { to: "/sale", label: "New sale", icon: Mic, end: false },
   { to: "/emi", label: "EMI", icon: Smartphone, end: false },
   { to: "/customers", label: "Customers", icon: Search, end: false },
@@ -68,7 +69,7 @@ export function Shell() {
           <Outlet />
         </main>
       </div>
-      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-black/10 bg-white md:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-6 border-t border-black/10 bg-white md:hidden">
         {links.map((link) => (
           <NavLink
             key={link.to}

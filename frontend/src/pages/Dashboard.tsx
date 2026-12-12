@@ -12,10 +12,21 @@ type SaleCard = {
   customer_name: string;
   model: string;
   brand: string;
+  variant_color: string;
+  imei1: string;
   sale_price: number;
   received: number;
   balance: number;
+  percent: number;
   payment_type: string;
+};
+
+type Collection = {
+  count: number;
+  sale_price: number;
+  received: number;
+  balance: number;
+  percent: number;
 };
 
 type Reminder = {
@@ -38,9 +49,27 @@ type Dashboard = {
   due_soon_amount: number;
   overdue_count: number;
   overdue_amount: number;
+  in_stock_count: number;
+  collection: Collection;
+  devices: SaleCard[];
   latest_sales: SaleCard[];
   reminders: Reminder[];
 };
+
+function ProgressBar({ percent, tall = false, track = "bg-trinity-paper" }: { percent: number; tall?: boolean; track?: string }) {
+  const width = Math.max(0, Math.min(100, percent));
+  return (
+    <div
+      className={`overflow-hidden rounded-full ${track} ${tall ? "h-3" : "h-2"}`}
+      role="progressbar"
+      aria-valuenow={width}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
+      <div className="h-full rounded-full bg-trinity-green" style={{ width: `${width}%` }} />
+    </div>
+  );
+}
 
 export function DashboardPage() {
   const { token } = useAuth();
@@ -75,7 +104,12 @@ export function DashboardPage() {
         </Link>
       </div>
       {saved && <p className="rounded-2xl bg-trinity-green/15 px-4 py-3 text-sm font-semibold text-[#1e8f5a]">Saved {saved}. Paid in full.</p>}
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <Link to="/stock" className="rounded-3xl bg-white p-4 shadow-card">
+          <p className="text-sm text-trinity-muted">In the shop</p>
+          <p className="mt-2 text-2xl font-bold text-trinity-navy">{data.in_stock_count}</p>
+          <p className="mt-1 text-xs text-trinity-faint">Phones not sold yet</p>
+        </Link>
         {stats.map(([label, value, hint]) => (
           <article key={label} className="rounded-3xl bg-white p-4 shadow-card">
             <p className="text-sm text-trinity-muted">{label}</p>
@@ -84,25 +118,57 @@ export function DashboardPage() {
           </article>
         ))}
       </section>
-      <section className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
+      <section className="rounded-3xl bg-white p-5 shadow-card">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-trinity-navy">Collected</h2>
+            <p className="mt-1 text-sm text-trinity-muted">
+              {data.collection.count === 0
+                ? "No phones sold yet."
+                : `${data.collection.percent}% of ${inr(data.collection.sale_price)} across ${data.collection.count} ${data.collection.count === 1 ? "phone" : "phones"}`}
+            </p>
+          </div>
+          <p className="text-3xl font-bold text-trinity-navy">{inr(data.collection.received)}</p>
+        </div>
+        <div className="mt-4">
+          <ProgressBar percent={data.collection.percent} tall />
+        </div>
+        <div className="mt-3 flex justify-between text-sm">
+          <span className="font-semibold text-[#1e8f5a]">Paid {inr(data.collection.received)}</span>
+          <span className="text-trinity-muted">Left {inr(data.collection.balance)}</span>
+        </div>
+      </section>
+      <section className="grid gap-4 lg:grid-cols-[1.1fr_0.9fr]">
         <article className="rounded-3xl bg-white p-5 shadow-card">
-          <h2 className="font-bold text-trinity-navy">Latest sales</h2>
-          <div className="mt-3 divide-y divide-black/5">
-            {data.latest_sales.length === 0 && <p className="py-6 text-sm text-trinity-muted">No sales yet. Tap New sale.</p>}
-            {data.latest_sales.map((sale) => (
-              <div key={sale.id} className="flex items-center justify-between gap-3 py-3">
-                <div>
-                  <p className="font-semibold">{sale.customer_name}</p>
-                  <p className="text-sm text-trinity-muted">
-                    {sale.brand} {sale.model} · {prettyDate(sale.sale_date)}
-                  </p>
+          <h2 className="font-bold text-trinity-navy">Payments</h2>
+          <p className="mt-1 text-sm text-trinity-muted">Paid and left on each sale. This updates when you record a payment.</p>
+          <div className="mt-3 max-h-[32rem] space-y-3 overflow-y-auto">
+            {data.devices.length === 0 && <p className="py-6 text-sm text-trinity-muted">No sales yet. Tap New sale.</p>}
+            {data.devices.map((sale) => {
+              const phone = `${sale.brand} ${sale.model}`.trim();
+              return (
+                <div key={sale.id} className="rounded-2xl bg-trinity-paper p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-semibold">{phone}</p>
+                      <p className="text-sm text-trinity-muted">
+                        {sale.customer_name} · {prettyDate(sale.sale_date)}
+                        {sale.variant_color ? ` · ${sale.variant_color}` : ""}
+                      </p>
+                      {sale.imei1 && <p className="text-xs text-trinity-faint">IMEI {sale.imei1}</p>}
+                    </div>
+                    <p className="text-right text-sm font-bold text-trinity-navy">{sale.percent}%</p>
+                  </div>
+                  <div className="mt-3">
+                    <ProgressBar percent={sale.percent} track="bg-white" />
+                    <div className="mt-2 flex justify-between text-xs">
+                      <span className="font-semibold text-[#1e8f5a]">Paid {inr(sale.received)}</span>
+                      <span className="text-trinity-muted">{sale.balance <= 0 ? "Paid in full" : `Left ${inr(sale.balance)}`}</span>
+                    </div>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <p className="font-bold">{inr(sale.sale_price)}</p>
-                  <p className="text-xs text-trinity-muted">Balance {inr(sale.balance)}</p>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </article>
         <article className="rounded-3xl bg-white p-5 shadow-card">

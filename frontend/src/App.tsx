@@ -7,6 +7,7 @@ import { EmiPage } from "./pages/Emi";
 import { LoginPage } from "./pages/Login";
 import { ReportsPage } from "./pages/Reports";
 import { SalePage } from "./pages/Sale";
+import { StockPage } from "./pages/Stock";
 
 function RequireAuth() {
   const { ready, token } = useAuth();
@@ -23,6 +24,7 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route element={<RequireAuth />}>
         <Route path="/" element={<DashboardPage />} />
+        <Route path="/stock" element={<StockPage />} />
         <Route path="/sale" element={<SalePage />} />
         <Route path="/emi" element={<EmiPage />} />
         <Route path="/customers" element={<CustomersPage />} />

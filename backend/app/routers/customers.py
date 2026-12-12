@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.security import get_current_user
-from app.models import Customer, EmiPlan, Installment, Notification, Payment, Sale, User
+from app.models import Customer, EmiPlan, Installment, Notification, Payment, Sale, StockUnit, User
 from app.services.sales import audit
 
 router = APIRouter(prefix="/api/customers", tags=["customers"])
@@ -211,6 +211,10 @@ def remove(customer_id: int, db: Session = Depends(get_db), user: User = Depends
     if plan_ids:
         db.query(EmiPlan).filter(EmiPlan.id.in_(plan_ids)).delete(synchronize_session=False)
     if sale_ids:
+        db.query(StockUnit).filter(StockUnit.sale_id.in_(sale_ids)).update(
+            {StockUnit.sale_id: None},
+            synchronize_session=False,
+        )
         db.query(Sale).filter(Sale.id.in_(sale_ids)).delete(synchronize_session=False)
     for sale in list(customer.sales):
         if sale.plan is not None:
